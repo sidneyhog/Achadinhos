@@ -157,6 +157,9 @@ export const startSession = async (row: { id: number; company_id: number; name: 
         sessionId: `${row.company_id}-${row.id}`,
         connectTimeoutMs: 120_000,
         nodeQueryTimeoutMs: 30_000,
+        // 16/11/2026: o WhatsApp passou a recusar a versão embutida (HTTP 405 / failure_client_too_old) e as
+        // conexões ficaram em "reconnecting". Com isto o cliente busca a versão atual do WhatsApp Web e reconecta sozinho.
+        recoverFromClientTooOld: true,
         // Sem isto a agenda que chega no retrato completo não vira evento.
         chatEvents: { emitSnapshotMutations: true }
       },
