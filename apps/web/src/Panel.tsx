@@ -1107,10 +1107,11 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
     await reload();
   };
 
+  // Conectar / Gerar novo QR começam do zero (QR novo): a sessão antiga pode ter sido derrubada pelo WhatsApp.
   const startConnection = async (id: number) => {
     setNote("");
     try {
-      await api(`/api/connections/${id}/start`, { method: "POST" });
+      await api(`/api/connections/${id}/start`, { method: "POST", body: JSON.stringify({ fresh: true }) });
       waSeen.current = { ...waSeen.current, [id]: "opening" };
       setConnections((rows) => rows.map((item) => item.id === id ? { ...item, status: "opening", qr: "", last_error: null } : item));
     } catch (err) {

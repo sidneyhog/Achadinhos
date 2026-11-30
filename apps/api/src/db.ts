@@ -78,6 +78,7 @@ export const migrate = async () => {
     ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS status_per_cycle INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS status_stores JSONB NOT NULL DEFAULT '[]';
     ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS address_book_synced_at TIMESTAMPTZ;
+    ALTER TABLE whatsapp_sessions ADD COLUMN IF NOT EXISTS reset_auth BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE TABLE IF NOT EXISTS partners (
       id SERIAL PRIMARY KEY,
       name TEXT NOT NULL,

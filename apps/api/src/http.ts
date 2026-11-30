@@ -1602,8 +1602,9 @@ app.post("/api/connections/:id/start", auth, async (req, res, next) => {
     );
     if (!row) return res.status(404).json({ error: "Conexão não encontrada" });
     await q(
-      "UPDATE whatsapp_sessions SET status = 'opening', qr = '', qr_at = NULL, last_error = NULL WHERE id = $1 AND company_id = $2",
-      [row.id, companyId]
+      // fresh: apaga a sessão salva e pede QR novo (Conectar / Gerar novo QR). Sem ele, reaproveita a sessão (Reconectar).
+      "UPDATE whatsapp_sessions SET status = 'opening', qr = '', qr_at = NULL, last_error = NULL, reset_auth = (reset_auth OR $3) WHERE id = $1 AND company_id = $2",
+      [row.id, companyId, req.body?.fresh === true]
     );
     res.json({ ok: true });
   } catch (err) {

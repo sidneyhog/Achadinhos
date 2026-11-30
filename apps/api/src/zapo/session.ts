@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { q } from "../db";
 
@@ -121,7 +121,14 @@ export const startSession = async (row: { id: number; company_id: number; name: 
     const dir = authDir();
     await mkdir(dir, { recursive: true });
     const file = join(dir, `${row.company_id}-${row.id}.sqlite`);
-    const [book] = await q<{ address_book_synced_at: string | null }>("SELECT address_book_synced_at FROM whatsapp_sessions WHERE id = $1", [row.id]);
+    const [book] = await q<{ address_book_synced_at: string | null; reset_auth: boolean }>("SELECT address_book_synced_at, reset_auth FROM whatsapp_sessions WHERE id = $1", [row.id]);
+    // Começar do zero (QR novo): apaga a sessão salva. Acontece quando o WhatsApp desconectou o aparelho
+    // ou quando a pessoa pede "Conectar"/"Gerar novo QR"; com a sessão velha o WhatsApp recusaria sempre.
+    if (book?.reset_auth) {
+      for (const suffix of ["", "-wal", "-shm", "-journal"]) await rm(`${file}${suffix}`, { force: true });
+      await setStatus(row.id, { reset_auth: false, address_book_synced_at: new Date() });
+      book.address_book_synced_at = new Date().toISOString();
+    }
     if (book && !book.address_book_synced_at) {
       try {
         await forgetAddressBookState(file);
@@ -187,10 +194,9 @@ export const startSession = async (row: { id: number; company_id: number; name: 
         await setStatus(row.id, { status: "connected", qr: "", qr_at: null, connected_at: new Date(), last_error: null });
         return;
       }
-      await setStatus(row.id, {
-        status: event.isLogout ? "disconnected" : "reconnecting",
-        last_error: event.reason || null
-      });
+      await setStatus(row.id, event.isLogout
+        ? { status: "disconnected", reset_auth: true, last_error: "O WhatsApp desconectou este aparelho. Toque em Conectar e leia o QR Code de novo." }
+        : { status: "reconnecting", last_error: event.reason || null });
       if (!event.isLogout) {
         setTimeout(() => {
           client.connect().catch(err => {
