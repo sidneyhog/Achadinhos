@@ -34,6 +34,7 @@ export type LiveSession = {
       getLidsByPhoneNumbers?: (phones: string[]) => Promise<Array<{ exists?: boolean; lidJid?: string | null }>>;
     };
     getCredentials?: () => { meJid?: string; meLid?: string } | null;
+    getState?: () => { connected: boolean; registered: boolean };
     auth?: { getCredentials?: () => { meJid?: string; meLid?: string } | null };
     lowlevel?: {
       query: (node: { tag: string; attrs: Record<string, string>; content?: unknown[] }, timeoutMs?: number) => Promise<{
@@ -215,6 +216,39 @@ export const startSession = async (row: { id: number; company_id: number; name: 
     });
   } finally {
     booting.delete(row.id);
+  }
+};
+
+/**
+ * O WhatsApp às vezes cai sem avisar: o painel segue "Conectado", mas todo envio falha com
+ * "client is not connected" (sem grupos, sem Status, sem trazer contatos). Esta checagem olha o
+ * estado real de cada conexão pareada e, se ficar desconectada por mais de 2 minutos, reconecta
+ * do zero (a sessão salva continua; não pede QR de novo).
+ */
+const downSince = new Map<number, number>();
+export const DOWN_LIMIT_MS = 120_000;
+
+/** Precisa reconectar? Exportada para teste. */
+export const shouldRestart = (state: { connected: boolean; registered: boolean } | undefined, since: number | undefined, now: number) =>
+  Boolean(state && state.registered && !state.connected && since !== undefined && now - since >= DOWN_LIMIT_MS);
+
+export const checkLiveConnections = async () => {
+  for (const [id, session] of [...live.entries()]) {
+    if (booting.has(id) || stopping.has(id)) continue;
+    const state = session.client.getState?.();
+    if (!state || state.connected || !state.registered) {
+      downSince.delete(id);
+      continue;
+    }
+    const since = downSince.get(id) ?? Date.now();
+    downSince.set(id, since);
+    if (!shouldRestart(state, since, Date.now())) continue;
+    downSince.delete(id);
+    console.warn(`[zapo] conexão ${id} caiu sem aviso; reconectando`);
+    await stopSession(id);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    // "opening" faz o worker subir a sessão de novo na próxima volta (a cada 2 s).
+    await setStatus(id, { status: "opening", last_error: "A conexão caiu e foi refeita sozinha" });
   }
 };
 

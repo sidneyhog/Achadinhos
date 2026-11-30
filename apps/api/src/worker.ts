@@ -11,7 +11,7 @@ import { assertAppSecret, loadAutoSecrets } from "./secrets";
 loadAutoSecrets("worker");
 assertAppSecret("worker");
 import { WA_REQ } from "./zapo/bridge";
-import { getLive, liveIds, startSession, stopSession, type LiveSession } from "./zapo/session";
+import { checkLiveConnections, getLive, liveIds, startSession, stopSession, type LiveSession } from "./zapo/session";
 
 type WaNode = { tag?: string; attrs?: Record<string, string>; content?: WaNode[] | string };
 
@@ -213,6 +213,10 @@ await resume();
 setInterval(() => {
   resume().catch(err => console.error("[worker] sessão", err));
 }, 2000);
+// Conexão que caiu sem avisar (painel "Conectado", envios com "client is not connected"): reconecta sozinha.
+setInterval(() => {
+  checkLiveConnections().catch(err => console.error("[worker] checagem da conexão", err));
+}, 30_000);
 
 const suspendExpired = async () => {
   const rows = await q<{ id: number; name: string }>(

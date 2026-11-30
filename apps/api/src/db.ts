@@ -103,12 +103,6 @@ export const migrate = async () => {
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
     ALTER TABLE invoices ADD COLUMN IF NOT EXISTS checked_at TIMESTAMPTZ;
     ALTER TABLE companies ADD COLUMN IF NOT EXISTS tax_id TEXT NOT NULL DEFAULT '';
-    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS payment_provider TEXT NOT NULL DEFAULT '';
-    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS pagbank_token_enc TEXT NOT NULL DEFAULT '';
-    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS pagbank_sandbox BOOLEAN NOT NULL DEFAULT TRUE;
-    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS public_url TEXT NOT NULL DEFAULT '';
-    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS short_url TEXT NOT NULL DEFAULT '';
-    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS amazon_sources TEXT NOT NULL DEFAULT '';
     CREATE TABLE IF NOT EXISTS wa_address_book (
       whatsapp_id INTEGER NOT NULL,
       jid TEXT NOT NULL,
@@ -154,6 +148,12 @@ export const migrate = async () => {
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS smtp_user TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS smtp_pass_enc TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS smtp_from TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS payment_provider TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS pagbank_token_enc TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS pagbank_sandbox BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS public_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS short_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS amazon_sources TEXT NOT NULL DEFAULT '';
     INSERT INTO platform_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
     CREATE TABLE IF NOT EXISTS notices (
       id SERIAL PRIMARY KEY,

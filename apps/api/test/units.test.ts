@@ -822,3 +822,13 @@ test("Pix copia e cola: aceita código com CRC certo e recusa adulterado", async
   assert.equal(payLinkOf("000201xyz"), null);
   assert.equal(payLinkOf("https://nubank.com.br/cobrar/abc"), "https://nubank.com.br/cobrar/abc");
 });
+
+test("conexão que caiu sem aviso é refeita só depois de 2 minutos desconectada", async () => {
+  const { shouldRestart, DOWN_LIMIT_MS } = await import("../src/zapo/session");
+  const now = 1_000_000;
+  assert.equal(shouldRestart({ connected: true, registered: true }, now - DOWN_LIMIT_MS * 2, now), false, "conectada não mexe");
+  assert.equal(shouldRestart({ connected: false, registered: false }, now - DOWN_LIMIT_MS * 2, now), false, "esperando QR não mexe");
+  assert.equal(shouldRestart({ connected: false, registered: true }, now - 30_000, now), false, "queda curta: o próprio WhatsApp volta");
+  assert.equal(shouldRestart({ connected: false, registered: true }, now - DOWN_LIMIT_MS, now), true);
+  assert.equal(shouldRestart(undefined, now - DOWN_LIMIT_MS, now), false, "versão sem getState não mexe");
+});
