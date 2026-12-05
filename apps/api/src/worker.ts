@@ -11,7 +11,7 @@ import { assertAppSecret, loadAutoSecrets } from "./secrets";
 loadAutoSecrets("worker");
 assertAppSecret("worker");
 import { WA_REQ } from "./zapo/bridge";
-import { checkLiveConnections, getLive, liveIds, startSession, stopSession, type LiveSession } from "./zapo/session";
+import { checkLiveConnections, getLive, liveIds, shutdownSessions, startSession, stopSession, type LiveSession } from "./zapo/session";
 
 type WaNode = { tag?: string; attrs?: Record<string, string>; content?: WaNode[] | string };
 
@@ -213,6 +213,18 @@ await resume();
 setInterval(() => {
   resume().catch(err => console.error("[worker] sessão", err));
 }, 2000);
+// Update/restart do Portainer: fecha os WhatsApps gravando a sessão antes de sair (o Docker espera 10 s).
+let shuttingDown = false;
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.once(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[worker] ${signal}: fechando os WhatsApps antes de sair`);
+    shutdownSessions()
+      .then(count => console.log(`[worker] ${count} conexão(ões) fechada(s)`))
+      .finally(() => process.exit(0));
+  });
+}
 // Conexão que caiu sem avisar (painel "Conectado", envios com "client is not connected"): reconecta sozinha.
 setInterval(() => {
   checkLiveConnections().catch(err => console.error("[worker] checagem da conexão", err));

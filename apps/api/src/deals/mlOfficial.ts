@@ -204,8 +204,11 @@ const apiGet: MlGet = async path => {
   try {
     return await call();
   } catch (err) {
-    if (statusOf(err) !== 401) throw err;
+    // 401 ou 403: a chave do app pode ter sido revogada antes do prazo. Pede outra e tenta uma vez.
+    const status = statusOf(err);
+    if (status !== 401 && status !== 403) throw err;
     token.value = "";
+    token.until = 0;
     return call();
   }
 };
@@ -277,7 +280,13 @@ const loadCategoryList = async (): Promise<Record<string, string>> => {
 };
 
 /** Um acervo para todas as empresas: mais vendidos não dependem de quem pergunta. */
-const catalog = { at: 0, offers: [] as DealOffer[], cursor: 0, loading: null as Promise<DealOffer[]> | null };
+const catalog = { at: 0, offers: [] as DealOffer[], cursor: 0, loading: null as Promise<DealOffer[]> | null, retryAt: 0, failures: 0 };
+
+/**
+ * Leitura que falhou (ML recusando, limite): espera antes de tentar de novo, 1, 2, 4… até 15 min.
+ * Sem isso o robô pedia ao ML a cada rodada de cada empresa e podia manter o limite estourado. Exportada para teste.
+ */
+export const retryDelayMs = (failures: number) => Math.min(15 * 60_000, 60_000 * 2 ** Math.max(0, failures - 1));
 const officialPool = new Map<string, { at: number; offer: DealOffer }>();
 const searches = new Map<string, { at: number; offers: DealOffer[] }>();
 
@@ -288,18 +297,29 @@ export const catalogRefreshMs = (poolSize: number) => (poolSize < SMALL_POOL ? 1
 const loadCatalog = async (): Promise<DealOffer[]> => {
   if (catalog.offers.length && Date.now() - catalog.at < catalogRefreshMs(catalog.offers.length)) return catalog.offers;
   if (catalog.loading) return catalog.loading;
+  if (Date.now() < catalog.retryAt) return catalog.offers;
   catalog.loading = (async () => {
+    officialErrors.clear();
     const all = await loadCategoryList();
     const ids = Object.keys(all);
     const slice = categorySlice(ids, catalog.cursor, CATEGORIES_PER_LOAD);
     catalog.cursor = (catalog.cursor + slice.length) % Math.max(1, ids.length);
     const chosen = Object.fromEntries(slice.map(id => [id, all[id]]));
-    officialErrors.clear();
     const products = await highlightProducts(apiGet, chosen);
     const offers = await offersForProducts(apiGet, products);
     // Rodada vazia (ML fora do ar, limite) não apaga o acervo anterior.
     catalog.offers = mergeOfficialPool(officialPool, offers, Date.now());
     if (offers.length) catalog.at = Date.now();
+    const failures = errorSummary(officialErrors);
+    if (!offers.length && failures) {
+      catalog.failures += 1;
+      catalog.retryAt = Date.now() + retryDelayMs(catalog.failures);
+    } else {
+      catalog.failures = 0;
+      catalog.retryAt = 0;
+    }
+    // Uma linha por leitura no log do worker: mostra se o ML está respondendo e com qual erro.
+    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}`);
     return catalog.offers;
   })().finally(() => {
     catalog.loading = null;

@@ -841,3 +841,11 @@ test("ML oficial: o painel mostra o erro que o ML devolveu, em vez de só \"0 of
   assert.equal(errorSummary(errors), "HTTP 403 ×38, HTTP 429 ×2");
   assert.equal(errorSummary(new Map()), "");
 });
+
+test("ML oficial: leitura que falha espera 1, 2, 4… até 15 min antes de tentar de novo", async () => {
+  const { retryDelayMs } = await import("../src/deals/mlOfficial");
+  assert.equal(retryDelayMs(1), 60_000);
+  assert.equal(retryDelayMs(2), 120_000);
+  assert.equal(retryDelayMs(3), 240_000);
+  assert.equal(retryDelayMs(10), 15 * 60_000);
+});

@@ -48,6 +48,8 @@ export type LiveSession = {
 };
 
 const live = new Map<number, LiveSession>();
+/** Worker desligando: nenhuma sessão nova sobe (o resume roda a cada 2 s). */
+let closingAll = false;
 const booting = new Set<number>();
 const stopping = new Set<number>();
 
@@ -113,6 +115,7 @@ export const getLive = (id: number) => live.get(id) ?? null;
 export const liveIds = () => [...live.keys()];
 
 export const startSession = async (row: { id: number; company_id: number; name: string }) => {
+  if (closingAll) return;
   if (live.has(row.id) || booting.has(row.id) || stopping.has(row.id)) return;
   booting.add(row.id);
   try {
@@ -239,6 +242,7 @@ export const shouldRestart = (state: { connected: boolean; registered: boolean }
   Boolean(state && state.registered && !state.connected && since !== undefined && now - since >= DOWN_LIMIT_MS);
 
 export const checkLiveConnections = async () => {
+  if (closingAll) return;
   for (const [id, session] of [...live.entries()]) {
     if (booting.has(id) || stopping.has(id)) continue;
     const state = session.client.getState?.();
@@ -256,6 +260,21 @@ export const checkLiveConnections = async () => {
     // "opening" faz o worker subir a sessão de novo na próxima volta (a cada 2 s).
     await setStatus(id, { status: "opening", last_error: "A conexão caiu e foi refeita sozinha" });
   }
+};
+
+/**
+ * Desligamento do worker (update/restart): fecha cada WhatsApp com calma para gravar a sessão no disco,
+ * mas sem mudar o status no banco, para a conexão subir sozinha no worker novo. Antes o worker era morto
+ * no meio da gravação e o WhatsApp podia desconectar o aparelho depois do update.
+ */
+export const shutdownSessions = async (timeoutMs = 7000) => {
+  closingAll = true;
+  const ids = [...live.keys()];
+  for (const id of ids) stopping.add(id);
+  const closing = ids.map(id => live.get(id)?.client.disconnect().catch(() => undefined));
+  await Promise.race([Promise.all(closing), new Promise(resolve => setTimeout(resolve, timeoutMs))]);
+  for (const id of ids) live.delete(id);
+  return ids.length;
 };
 
 export const stopSession = async (id: number) => {
