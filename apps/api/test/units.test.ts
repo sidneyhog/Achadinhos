@@ -832,3 +832,12 @@ test("conexão que caiu sem aviso é refeita só depois de 2 minutos desconectad
   assert.equal(shouldRestart({ connected: false, registered: true }, now - DOWN_LIMIT_MS, now), true);
   assert.equal(shouldRestart(undefined, now - DOWN_LIMIT_MS, now), false, "versão sem getState não mexe");
 });
+
+test("ML oficial: o painel mostra o erro que o ML devolveu, em vez de só \"0 ofertas\"", async () => {
+  const { errorLabel, errorSummary } = await import("../src/deals/mlOfficial");
+  assert.equal(errorLabel({ response: { status: 403 } }), "HTTP 403");
+  assert.equal(errorLabel(Object.assign(new Error("x"), { response: { status: 401 }, tokenFailed: true })), "token do app: HTTP 401");
+  const errors = new Map([["HTTP 403", 38], ["HTTP 429", 2]]);
+  assert.equal(errorSummary(errors), "HTTP 403 ×38, HTTP 429 ×2");
+  assert.equal(errorSummary(new Map()), "");
+});

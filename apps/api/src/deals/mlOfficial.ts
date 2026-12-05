@@ -107,6 +107,21 @@ export const productOffer = (product: ProductRef, best: BestItem): DealOffer | n
   };
 };
 
+/**
+ * Erros das consultas ao ML na última leitura, contados por tipo ("HTTP 403", "token do app: HTTP 401"…).
+ * Antes eram engolidos e o painel só dizia "0 ofertas com desconto", sem o motivo.
+ */
+export const officialErrors = new Map<string, number>();
+export const errorLabel = (err: unknown) => {
+  const status = statusOf(err);
+  const tokenFailed = Boolean((err as { tokenFailed?: boolean })?.tokenFailed);
+  const base = status ? `HTTP ${status}` : String((err as Error)?.message || err).slice(0, 60);
+  return tokenFailed ? `token do app: ${base}` : base;
+};
+/** Resumo curto dos erros para o painel, ex.: "HTTP 403 ×40". Exportada para teste. */
+export const errorSummary = (errors: Map<string, number>) =>
+  [...errors.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([label, count]) => `${label} ×${count}`).join(", ");
+
 /** Executa em lotes de `limit` ao mesmo tempo; para no primeiro 429 e devolve o que já tiver. */
 const inBatches = async <T, R>(list: T[], limit: number, work: (item: T) => Promise<R | null>): Promise<R[]> => {
   const done: R[] = [];
@@ -114,6 +129,10 @@ const inBatches = async <T, R>(list: T[], limit: number, work: (item: T) => Prom
     const settled = await Promise.allSettled(list.slice(index, index + limit).map(work));
     for (const item of settled) {
       if (item.status === "fulfilled" && item.value) done.push(item.value);
+      if (item.status === "rejected") {
+        const label = errorLabel(item.reason);
+        officialErrors.set(label, (officialErrors.get(label) || 0) + 1);
+      }
     }
     if (settled.some(item => item.status === "rejected" && statusOf(item.reason) === 429)) break;
   }
@@ -156,7 +175,7 @@ const appToken = async (): Promise<string> => {
   if (token.loading) return token.loading;
   token.loading = (async () => {
     // Parâmetros no corpo do POST, como pede a página "Desenvolvimento seguro" do ML.
-    const { data } = await axios.post(
+    const { data } = await axios.post<{ access_token?: string; expires_in?: number }>(
       `${API}/oauth/token`,
       new URLSearchParams({
         grant_type: "client_credentials",
@@ -164,7 +183,10 @@ const appToken = async (): Promise<string> => {
         client_secret: String(process.env.ML_CLIENT_SECRET || "").trim()
       }).toString(),
       { headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, timeout: TIMEOUT_MS }
-    );
+    ).catch(err => {
+      // Chave do app recusada (app bloqueado, segredo trocado): marca para o painel dizer que o problema é o token.
+      throw Object.assign(err, { tokenFailed: true });
+    });
     if (!data?.access_token) throw new Error("o ML não devolveu token para o app");
     const seconds = Math.max(120, Number(data.expires_in) || 3600);
     token.value = String(data.access_token);
@@ -272,6 +294,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
     const slice = categorySlice(ids, catalog.cursor, CATEGORIES_PER_LOAD);
     catalog.cursor = (catalog.cursor + slice.length) % Math.max(1, ids.length);
     const chosen = Object.fromEntries(slice.map(id => [id, all[id]]));
+    officialErrors.clear();
     const products = await highlightProducts(apiGet, chosen);
     const offers = await offersForProducts(apiGet, products);
     // Rodada vazia (ML fora do ar, limite) não apaga o acervo anterior.

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { DealOffer, scoreOffer } from "./types";
 import { varietyOrder } from "./variety";
 import { applyMlTracking, MlTracking } from "./mlAffiliate";
-import { mlOfficialConfigured, officialMlOffers } from "./mlOfficial";
+import { errorSummary, mlOfficialConfigured, officialErrors, officialMlOffers } from "./mlOfficial";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
@@ -421,7 +421,8 @@ export const searchMercadoLivre = async (
       offers = await officialMlOffers(query);
       // Palavra-chave sem produto com desconto: os mais vendidos com desconto entram no lugar.
       if (!offers.length && query.trim()) offers = await officialMlOffers("");
-      lastFetch.official = `${offers.length} ofertas com desconto`;
+      const failures = errorSummary(officialErrors);
+      lastFetch.official = `${offers.length} ofertas com desconto${failures ? ` (erros do ML: ${failures})` : ""}`;
     } catch (err) {
       const status = (err as { response?: { status?: number } }).response?.status;
       lastFetch.official = status ? `HTTP ${status}` : String((err as Error).message || err).slice(0, 80);
