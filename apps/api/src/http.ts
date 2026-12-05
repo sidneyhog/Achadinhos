@@ -1167,8 +1167,21 @@ app.get("/api/stores", auth, async (req, res, next) => {
       [companyId]
     );
     const byId = new Map(rows.map(row => [row.marketplace, row]));
+    // Números de cada loja direto do banco. O painel calculava com as últimas 100 publicações e, em conta que publica
+    // muito, a loja menos frequente sumia da janela e aparecia "Último envio: ainda não" mesmo publicando.
+    const stats = await q<{ marketplace: string; last_sent_at: string | null; sent_7d: number; errors_7d: number; clicks_7d: number; last_error: string | null }>(
+      `SELECT marketplace,
+              max(created_at) FILTER (WHERE status = 'sent') AS last_sent_at,
+              count(*) FILTER (WHERE status = 'sent' AND created_at > now() - interval '7 days')::int AS sent_7d,
+              count(*) FILTER (WHERE status = 'error' AND created_at > now() - interval '7 days')::int AS errors_7d,
+              coalesce(sum(click_count) FILTER (WHERE status = 'sent' AND created_at > now() - interval '7 days'), 0)::int AS clicks_7d,
+              (array_agg(error ORDER BY created_at DESC) FILTER (WHERE status = 'error' AND created_at > now() - interval '7 days'))[1] AS last_error
+       FROM posts WHERE company_id = $1 GROUP BY marketplace`,
+      [companyId]
+    );
     res.json({
-      stores: STORES.map(id => publicStore(byId.get(id) || { marketplace: id, enabled: false, public_config: {}, secrets_enc: "" }, canSeeSecrets(req)))
+      stores: STORES.map(id => publicStore(byId.get(id) || { marketplace: id, enabled: false, public_config: {}, secrets_enc: "" }, canSeeSecrets(req))),
+      stats
     });
   } catch (err) {
     next(err);

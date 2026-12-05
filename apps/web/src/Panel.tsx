@@ -907,6 +907,7 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
   const [query, setQuery] = useState("");
   const [dash, setDash] = useState<any>(null);
   const [stores, setStores] = useState<any[]>([]);
+  const [storeStats, setStoreStats] = useState<any[]>([]);
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [offers, setOffers] = useState<any[]>([]);
   const [posts, setPosts] = useState<any[]>([]);
@@ -968,7 +969,7 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
   const reload = async () => {
     const [board, storeData, campData, offerData, postData, connData, contactData, settingData] = await Promise.all([
       api<any>("/api/dashboard"),
-      api<{ stores: any[] }>("/api/stores"),
+      api<{ stores: any[]; stats?: any[] }>("/api/stores"),
       api<{ campaigns: any[] }>("/api/campaigns"),
       api<{ offers: any[] }>("/api/offers"),
       api<{ posts: any[] }>("/api/posts"),
@@ -978,6 +979,7 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
     ]);
     setDash(board);
     setStores(storeData.stores);
+    setStoreStats(storeData.stats || []);
     setCampaigns(campData.campaigns);
     setOffers(offerData.offers);
     setPosts(postData.posts);
@@ -1134,11 +1136,15 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
   const pulse = (id: string, connId?: number) => {
     const rows = posts.filter((post) => post.marketplace === id && (!connId || Number(post.whatsapp_id) === connId));
     const sent = rows.filter((post) => post.status === "sent");
+    // Sem conexão escolhida, os números vêm do banco (7 dias); as últimas 100 publicações escondiam a loja menos frequente.
+    const db = connId ? null : storeStats.find((row) => row.marketplace === id);
     return {
       analyzed: offers.filter((item) => item.marketplace === id).length || rows.length,
-      published: sent.length,
-      clicks: sent.reduce((sum, post) => sum + Number(post.click_count || 0), 0),
-      last: sent[0]?.created_at || null
+      published: db ? Number(db.sent_7d || 0) : sent.length,
+      clicks: db ? Number(db.clicks_7d || 0) : sent.reduce((sum, post) => sum + Number(post.click_count || 0), 0),
+      last: (db ? db.last_sent_at : sent[0]?.created_at) || null,
+      errors: db ? Number(db.errors_7d || 0) : rows.filter((post) => post.status === "error").length,
+      lastError: db?.last_error || ""
     };
   };
 
@@ -1491,11 +1497,12 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
                       <header><strong>{store.label}</strong><em className={ready ? "is-on" : ""}>{ready ? "Conectada" : "Pendente"}</em></header>
                       <ul>
                         <li><span>Analisados</span><b>{stats.analyzed}</b></li>
-                        <li><span>Publicados</span><b>{stats.published}</b></li>
+                        <li><span>Publicados (7 dias)</span><b>{stats.published}</b></li>
                         <li><span>Cliques</span><b>{stats.clicks}</b></li>
                         <li><span>Último envio</span><b>{stats.last ? ago(stats.last) : "—"}</b></li>
                       </ul>
-                      <p>Última sincronização {stats.last ? ago(stats.last) : "ainda não"}</p>
+                      <p>Último envio {stats.last ? ago(stats.last) : "ainda não"}{stats.errors ? ` · ${stats.errors} erro(s) em 7 dias` : ""}</p>
+                      {stats.lastError ? <p className="aff-note">Último erro: {String(stats.lastError).slice(0, 140)}</p> : null}
                       <button type="button" className="is-solid" onClick={() => setStoreModal({ ...store, row })}>Configurar</button>
                     </article>
                   );
