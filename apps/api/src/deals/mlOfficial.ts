@@ -115,8 +115,22 @@ export const officialErrors = new Map<string, number>();
 export const errorLabel = (err: unknown) => {
   const status = statusOf(err);
   const tokenFailed = Boolean((err as { tokenFailed?: boolean })?.tokenFailed);
-  const base = status ? `HTTP ${status}` : String((err as Error)?.message || err).slice(0, 60);
+  // O corpo do erro diz o motivo (ex.: "forbidden", "blocked_by: PolicyAgent", limite de uso). Sem ele, 403 era só "403".
+  const body = (err as { response?: { data?: any } })?.response?.data;
+  const reason = body && typeof body === "object"
+    ? String(body.code || body.error || body.blocked_by || body.message || "").replace(/\s+/g, " ").slice(0, 60)
+    : "";
+  const base = status ? `HTTP ${status}${reason ? ` (${reason})` : ""}` : String((err as Error)?.message || err).slice(0, 60);
   return tokenFailed ? `token do app: ${base}` : base;
+};
+/** Primeiro corpo de erro da rodada, inteiro (sem cabeçalhos nem token), para o log do worker. */
+export const errorSample = { text: "" };
+const keepSample = (err: unknown) => {
+  if (errorSample.text) return;
+  const response = (err as { response?: { status?: number; data?: unknown; config?: { url?: string } } })?.response;
+  if (!response) return;
+  const path = String(response.config?.url || "").replace(/^https:\/\/api\.mercadolibre\.com/, "").split("?")[0];
+  errorSample.text = `${response.status} ${path} ${JSON.stringify(response.data ?? "").slice(0, 300)}`;
 };
 /** Resumo curto dos erros para o painel, ex.: "HTTP 403 ×40". Exportada para teste. */
 export const errorSummary = (errors: Map<string, number>) =>
@@ -130,6 +144,7 @@ const inBatches = async <T, R>(list: T[], limit: number, work: (item: T) => Prom
     for (const item of settled) {
       if (item.status === "fulfilled" && item.value) done.push(item.value);
       if (item.status === "rejected") {
+        keepSample(item.reason);
         const label = errorLabel(item.reason);
         officialErrors.set(label, (officialErrors.get(label) || 0) + 1);
       }
@@ -204,9 +219,10 @@ const apiGet: MlGet = async path => {
   try {
     return await call();
   } catch (err) {
-    // 401 ou 403: a chave do app pode ter sido revogada antes do prazo. Pede outra e tenta uma vez.
+    // 401: a chave do app venceu antes do prazo. Pede outra e tenta uma vez. 403 é recusa do ML (bloqueio, limite,
+    // recurso fechado): repetir com token novo só dobrava as chamadas quando o ML já estava barrando (16/12/2026).
     const status = statusOf(err);
-    if (status !== 401 && status !== 403) throw err;
+    if (status !== 401) throw err;
     token.value = "";
     token.until = 0;
     return call();
@@ -300,6 +316,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
   if (Date.now() < catalog.retryAt) return catalog.offers;
   catalog.loading = (async () => {
     officialErrors.clear();
+    errorSample.text = "";
     const all = await loadCategoryList();
     const ids = Object.keys(all);
     const slice = categorySlice(ids, catalog.cursor, CATEGORIES_PER_LOAD);
@@ -319,7 +336,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
       catalog.retryAt = 0;
     }
     // Uma linha por leitura no log do worker: mostra se o ML está respondendo e com qual erro.
-    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}`);
+    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}${errorSample.text ? ` | exemplo: ${errorSample.text}` : ""}`);
     return catalog.offers;
   })().finally(() => {
     catalog.loading = null;
