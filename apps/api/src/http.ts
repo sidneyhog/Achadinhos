@@ -8,6 +8,7 @@ import * as XLSX from "xlsx";
 import { audit, one, q, withTransaction } from "./db";
 import { decrypt, encrypt } from "./secrets";
 import { createBoleto, createCard, createPix, efiConfigured, testEfiConnection } from "./efi";
+import { mlAuthorizeUrl, mlDisconnect, mlFinishLogin, mlRedirectUri, mlUserStatus } from "./deals/mlUserAuth";
 import { isNubankLink, isPixCode, payLinksOf } from "./payLinks";
 import { createPagbankPix, getPagbankOrder, loadPagbank, pagbankError, testPagbank } from "./pagbank";
 import { loadEfiRuntime, loadPlatform } from "./platform";
@@ -756,6 +757,52 @@ app.put("/api/admin/platform", auth, admin, async (req, res) => {
   );
   await audit(null, (req as Request & { auth: AuthUser }).auth.id, "platform", "Configuração da plataforma atualizada", ipOf(req));
   res.json({ ok: true });
+});
+
+/** Conta do Mercado Livre da plataforma (OAuth): status, conectar, desconectar. Só super admin. */
+app.get("/api/admin/ml", auth, admin, async (_req, res, next) => {
+  try {
+    const platform = await loadPlatform();
+    res.json({ ...(await mlUserStatus()), redirectUri: platform.public_url ? mlRedirectUri(platform.public_url) : "" });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/ml/connect", auth, admin, async (req, res) => {
+  try {
+    const platform = await loadPlatform();
+    const origin = publicOrigin(req, platform.public_url);
+    if (!origin) return res.status(400).json({ error: "Configure o endereço público (https) da plataforma antes de conectar." });
+    res.json({ url: await mlAuthorizeUrl(origin, (req as Request & { auth: AuthUser }).auth.id) });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.post("/api/admin/ml/disconnect", auth, admin, async (req, res) => {
+  await mlDisconnect();
+  await audit(null, (req as Request & { auth: AuthUser }).auth.id, "admin", "Conta do Mercado Livre desconectada", ipOf(req));
+  res.json({ ok: true });
+});
+
+/** Volta do login do Mercado Livre. Sem sessão do painel: quem prova a origem é o state guardado no Redis. */
+app.get("/api/ml/callback", async (req, res) => {
+  const back = (query: string) => res.redirect(`/admin/integracoes?${query}`);
+  const code = String(req.query.code || "");
+  const state = String(req.query.state || "");
+  if (!code) return back(`ml=erro&motivo=${encodeURIComponent(String(req.query.error_description || req.query.error || "login cancelado"))}`);
+  try {
+    const platform = await loadPlatform();
+    const origin = publicOrigin(req, platform.public_url);
+    const { nickname, ownerId } = await mlFinishLogin(origin, code, state);
+    await audit(null, ownerId, "admin", `Conta do Mercado Livre conectada${nickname ? ` (${nickname})` : ""}`, ipOf(req));
+    return back("ml=ok");
+  } catch (err) {
+    const status = (err as { response?: { status?: number; data?: { message?: string; error?: string } } })?.response;
+    const reason = status ? `ML respondeu ${status.status}: ${status.data?.message || status.data?.error || "erro"}` : (err as Error).message;
+    return back(`ml=erro&motivo=${encodeURIComponent(String(reason).slice(0, 200))}`);
+  }
 });
 
 app.post("/api/admin/pagbank/test", auth, admin, async (req, res) => {

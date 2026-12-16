@@ -1,4 +1,6 @@
 import axios from "axios";
+import { getRedis } from "../redis";
+import { mlForgetAccess, mlUserToken } from "./mlUserAuth";
 import { DealOffer } from "./types";
 
 /**
@@ -248,9 +250,38 @@ const appToken = async (): Promise<string> => {
   return token.loading;
 };
 
+/**
+ * Teto de chamadas ao ML por minuto para a PLATAFORMA inteira (API + worker, contado no Redis). Com 3 ou 1.000
+ * empresas o acervo é o mesmo, então o teto não precisa crescer; ele só impede rajadas (ex.: acervo vazio depois
+ * de um reinício) de estourarem o limite do ML. Acima do teto a chamada falha como 429 e a rodada para.
+ */
+export const ML_MAX_PER_MINUTE = Math.max(10, Number(process.env.ML_MAX_PER_MINUTE) || 300);
+const localCount = { minute: 0, count: 0 };
+const takeBudget = async () => {
+  const minute = Math.floor(Date.now() / 60000);
+  let used: number;
+  const redis = getRedis();
+  if (redis) {
+    const key = `achadinhos:ml:rate:${minute}`;
+    used = await redis.incr(key);
+    if (used === 1) await redis.expire(key, 120);
+  } else {
+    if (localCount.minute !== minute) Object.assign(localCount, { minute, count: 0 });
+    used = ++localCount.count;
+  }
+  if (used > ML_MAX_PER_MINUTE) {
+    throw Object.assign(new Error(`teto de ${ML_MAX_PER_MINUTE} chamadas/min ao ML`), { response: { status: 429, data: { code: "LIMITE_LOCAL" } } });
+  }
+};
+
+/** Token da conta conectada (super admin → Integrações); sem conta, o do app. */
+const bearer = async () => (await mlUserToken().catch(() => "")) || (await appToken());
+
 const apiGet: MlGet = async path => {
-  const call = async () =>
-    (await axios.get(`${API}${path}`, { headers: { Authorization: `Bearer ${await appToken()}`, Accept: "application/json" }, timeout: TIMEOUT_MS })).data;
+  const call = async () => {
+    await takeBudget();
+    return (await axios.get(`${API}${path}`, { headers: { Authorization: `Bearer ${await bearer()}`, Accept: "application/json" }, timeout: TIMEOUT_MS })).data;
+  };
   try {
     return await call();
   } catch (err) {
@@ -260,6 +291,7 @@ const apiGet: MlGet = async path => {
     if (status !== 401) throw err;
     token.value = "";
     token.until = 0;
+    await mlForgetAccess().catch(() => undefined);
     return call();
   }
 };
@@ -269,7 +301,7 @@ const apiGet: MlGet = async path => {
  * de 3 dias (22% de repetição em 26/10/2026). As 403 subcategorias de 2º nível somam ~3.700 produtos de catálogo.
  * Cada rodada lê um bloco de categorias e soma ao acervo; o preço é conferido de novo na hora de publicar.
  */
-export const CATEGORIES_PER_LOAD = 40;
+export const CATEGORIES_PER_LOAD = 15;
 export const POOL_HOURS = 12;
 const CATEGORY_LIST_MS = 24 * 3600 * 1000;
 
@@ -345,7 +377,36 @@ const searches = new Map<string, { at: number; offers: DealOffer[] }>();
 export const SMALL_POOL = 1500;
 export const catalogRefreshMs = (poolSize: number) => (poolSize < SMALL_POOL ? 10 * 60 * 1000 : CACHE_MS);
 
+/**
+ * Acervo salvo no Redis: antes vivia só na memória, e cada deploy/reinício começava do zero e disparava uma rajada
+ * de chamadas ao ML. Agora o processo novo continua de onde o anterior parou (e API e worker veem o mesmo acervo).
+ */
+const POOL_KEY = "achadinhos:ml:pool";
+const poolLoaded = { done: false };
+const restorePool = async () => {
+  if (poolLoaded.done) return;
+  poolLoaded.done = true;
+  try {
+    const raw = await getRedis()?.get(POOL_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw) as { at: number; cursor: number; entries: Array<[string, { at: number; offer: DealOffer }]> };
+    for (const [key, entry] of saved.entries || []) if (!officialPool.has(key)) officialPool.set(key, entry);
+    catalog.offers = mergeOfficialPool(officialPool, [], Date.now());
+    catalog.cursor = Number(saved.cursor) || 0;
+    catalog.at = Number(saved.at) || 0;
+  } catch {
+    // Acervo salvo ilegível: começa do zero.
+  }
+};
+const savePool = async () => {
+  const redis = getRedis();
+  if (!redis) return;
+  const body = JSON.stringify({ at: catalog.at, cursor: catalog.cursor, entries: [...officialPool.entries()] });
+  await redis.set(POOL_KEY, body, "EX", POOL_HOURS * 3600).catch(() => undefined);
+};
+
 const loadCatalog = async (): Promise<DealOffer[]> => {
+  await restorePool();
   if (catalog.offers.length && Date.now() - catalog.at < catalogRefreshMs(catalog.offers.length)) return catalog.offers;
   if (catalog.loading) return catalog.loading;
   if (Date.now() < catalog.retryAt) return catalog.offers;
@@ -364,6 +425,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
     // Rodada vazia (ML fora do ar, limite) não apaga o acervo anterior.
     catalog.offers = mergeOfficialPool(officialPool, offers, Date.now());
     if (offers.length) catalog.at = Date.now();
+    await savePool();
     const failures = errorSummary(officialErrors);
     if (!offers.length && failures) {
       catalog.failures += 1;

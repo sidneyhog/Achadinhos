@@ -155,6 +155,12 @@ export const migrate = async () => {
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS public_url TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS short_url TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS amazon_sources TEXT NOT NULL DEFAULT '';
+    -- Conta do Mercado Livre conectada à plataforma (OAuth): o token do app deixou de ver preço em 16/12/2026.
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_refresh_enc TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_nick TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_connected_at TIMESTAMPTZ;
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_error TEXT NOT NULL DEFAULT '';
     INSERT INTO platform_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
     CREATE TABLE IF NOT EXISTS notices (
       id SERIAL PRIMARY KEY,
