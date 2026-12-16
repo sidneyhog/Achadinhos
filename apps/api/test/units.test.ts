@@ -849,3 +849,27 @@ test("ML oficial: leitura que falha espera 1, 2, 4… até 15 min antes de tenta
   assert.equal(retryDelayMs(3), 240_000);
   assert.equal(retryDelayMs(10), 15 * 60_000);
 });
+
+test("ML: lista de anúncios recusada por política usa o vencedor da ficha e para de pedir a lista", async () => {
+  const { priceOfProduct, itemsEndpoint, ITEMS_BLOCK_MS } = await import("../src/deals/mlOfficial");
+  itemsEndpoint.blockedUntil = 0;
+  const calls: string[] = [];
+  const refused = Object.assign(new Error("403"), { response: { status: 403, data: { code: "PA_UNAUTHORIZED_RESULT_FROM_POLICIES" } } });
+  const get = async (path: string) => {
+    calls.push(path);
+    if (path.includes("/items")) throw refused;
+    return { name: "Fone", pictures: [], buy_box_winner: { item_id: "MLB1", price: 80, original_price: 100, currency_id: "BRL", shipping: { free_shipping: true } } };
+  };
+  const now = 1_000_000;
+  const first = await priceOfProduct(get, "MLB9", now);
+  assert.deepEqual(first.best, { itemId: "MLB1", price: 80, original: 100, freeShipping: true });
+  assert.equal(itemsEndpoint.blockedUntil, now + ITEMS_BLOCK_MS);
+  calls.length = 0;
+  await priceOfProduct(get, "MLB9", now + 1000);
+  assert.deepEqual(calls, ["/products/MLB9"], "bloqueado: vai direto na ficha");
+  // Outro erro (ex.: 404) não bloqueia a lista.
+  itemsEndpoint.blockedUntil = 0;
+  const missing = async (path: string) => { throw Object.assign(new Error("404"), { response: { status: 404, data: {} } }); };
+  await assert.rejects(priceOfProduct(missing, "MLB9", now));
+  assert.equal(itemsEndpoint.blockedUntil, 0);
+});

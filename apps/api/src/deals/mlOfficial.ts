@@ -156,15 +156,42 @@ const inBatches = async <T, R>(list: T[], limit: number, work: (item: T) => Prom
 
 const statusOf = (err: unknown): number | undefined => (err as { response?: { status?: number } })?.response?.status;
 
+/**
+ * Em 16/12/2026 o ML passou a recusar /products/{id}/items para o token do app com
+ * 403 PA_UNAUTHORIZED_RESULT_FROM_POLICIES (política, não limite: esperar não resolve). A ficha /products/{id} traz
+ * o anúncio que ganha a venda (buy_box_winner) com preço e preço antigo. Quando a lista de anúncios é recusada, o
+ * robô usa a ficha e deixa de pedir a lista por ITEMS_BLOCK_MS: uma chamada por produto em vez de duas.
+ */
+export const ITEMS_BLOCK_MS = 6 * 3600 * 1000;
+export const itemsEndpoint = { blockedUntil: 0, viaProduct: 0 };
+const policyRefused = (err: unknown) =>
+  statusOf(err) === 403 && /PA_UNAUTHORIZED|POLIC/i.test(JSON.stringify((err as { response?: { data?: unknown } })?.response?.data ?? ""));
+
+/** Melhor anúncio com desconto e a ficha (quando lida), pela lista de anúncios ou, se recusada, pela ficha. Exportada para teste. */
+export const priceOfProduct = async (get: MlGet, productId: string, now = Date.now()): Promise<{ best: BestItem | null; full: any }> => {
+  if (now >= itemsEndpoint.blockedUntil) {
+    try {
+      const items = await get(`/products/${productId}/items?limit=20`);
+      return { best: bestDiscountedItem(items?.results), full: null };
+    } catch (err) {
+      if (!policyRefused(err)) throw err;
+      itemsEndpoint.blockedUntil = now + ITEMS_BLOCK_MS;
+    }
+  }
+  const full = await get(`/products/${productId}`);
+  itemsEndpoint.viaProduct += 1;
+  const winner = full?.buy_box_winner;
+  return { best: winner ? bestDiscountedItem([winner]) : null, full };
+};
+
 /** Preço de cada produto e, só para quem tem desconto, nome e fotos. Exportada para teste. */
 export const offersForProducts = async (get: MlGet, products: ProductRef[], parallel = PARALLEL): Promise<DealOffer[]> =>
   inBatches(products, parallel, async product => {
-    const items = await get(`/products/${product.id}/items?limit=20`);
-    const best = bestDiscountedItem(items?.results);
+    const { best, full: read } = await priceOfProduct(get, product.id);
     if (!best) return null;
     let details = product;
     if (!details.name || !details.pictures?.length) {
-      const full = await get(`/products/${product.id}`);
+      const full = read || await get(`/products/${product.id}`);
       details = { ...product, name: full?.name, pictures: full?.pictures };
     }
     return productOffer(details, best);
@@ -317,6 +344,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
   catalog.loading = (async () => {
     officialErrors.clear();
     errorSample.text = "";
+    itemsEndpoint.viaProduct = 0;
     const all = await loadCategoryList();
     const ids = Object.keys(all);
     const slice = categorySlice(ids, catalog.cursor, CATEGORIES_PER_LOAD);
@@ -336,7 +364,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
       catalog.retryAt = 0;
     }
     // Uma linha por leitura no log do worker: mostra se o ML está respondendo e com qual erro.
-    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}${errorSample.text ? ` | exemplo: ${errorSample.text}` : ""}`);
+    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}${itemsEndpoint.viaProduct ? `, ${itemsEndpoint.viaProduct} preços pela ficha do produto` : ""}${errorSample.text ? ` | exemplo: ${errorSample.text}` : ""}`);
     return catalog.offers;
   })().finally(() => {
     catalog.loading = null;
@@ -353,13 +381,12 @@ const OFFICIAL_URL = /mercadolivre\.com\.br\/p\/(MLB\d+)\?pdp_filters=item_id:(M
 export const confirmOfficialMlOffer = async (offer: DealOffer, get: MlGet = apiGet): Promise<DealOffer | null> => {
   const match = offer.url.match(OFFICIAL_URL);
   if (offer.marketplace !== "ml" || !match) return offer;
-  let items: any;
+  let best: BestItem | null;
   try {
-    items = await get(`/products/${match[1]}/items?limit=20`);
+    ({ best } = await priceOfProduct(get, match[1]));
   } catch {
     return offer;
   }
-  const best = bestDiscountedItem(items?.results);
   if (!best) return null;
   const priceCents = Math.round(best.price * 100);
   const originalPriceCents = Math.round(best.original * 100);
