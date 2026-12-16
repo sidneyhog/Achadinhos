@@ -163,7 +163,7 @@ const statusOf = (err: unknown): number | undefined => (err as { response?: { st
  * robô usa a ficha e deixa de pedir a lista por ITEMS_BLOCK_MS: uma chamada por produto em vez de duas.
  */
 export const ITEMS_BLOCK_MS = 6 * 3600 * 1000;
-export const itemsEndpoint = { blockedUntil: 0, viaProduct: 0 };
+export const itemsEndpoint = { blockedUntil: 0, viaProduct: 0, sample: "" };
 const policyRefused = (err: unknown) =>
   statusOf(err) === 403 && /PA_UNAUTHORIZED|POLIC/i.test(JSON.stringify((err as { response?: { data?: unknown } })?.response?.data ?? ""));
 
@@ -181,6 +181,14 @@ export const priceOfProduct = async (get: MlGet, productId: string, now = Date.n
   const full = await get(`/products/${productId}`);
   itemsEndpoint.viaProduct += 1;
   const winner = full?.buy_box_winner;
+  // Amostra (dados públicos do produto) para o log: mostra se a ficha traz preço e preço antigo.
+  if (!itemsEndpoint.sample) {
+    itemsEndpoint.sample = JSON.stringify({
+      id: productId,
+      keys: Object.keys(full || {}).slice(0, 40),
+      winner: winner ? { price: winner.price, original_price: winner.original_price, currency_id: winner.currency_id, item_id: winner.item_id } : null
+    }).slice(0, 700);
+  }
   return { best: winner ? bestDiscountedItem([winner]) : null, full };
 };
 
@@ -345,6 +353,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
     officialErrors.clear();
     errorSample.text = "";
     itemsEndpoint.viaProduct = 0;
+    itemsEndpoint.sample = "";
     const all = await loadCategoryList();
     const ids = Object.keys(all);
     const slice = categorySlice(ids, catalog.cursor, CATEGORIES_PER_LOAD);
@@ -364,7 +373,7 @@ const loadCatalog = async (): Promise<DealOffer[]> => {
       catalog.retryAt = 0;
     }
     // Uma linha por leitura no log do worker: mostra se o ML está respondendo e com qual erro.
-    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}${itemsEndpoint.viaProduct ? `, ${itemsEndpoint.viaProduct} preços pela ficha do produto` : ""}${errorSample.text ? ` | exemplo: ${errorSample.text}` : ""}`);
+    console.log(`[ml] ${slice.length} categorias, ${products.length} produtos, ${offers.length} ofertas novas, acervo ${catalog.offers.length}${failures ? `, erros: ${failures}` : ""}${catalog.retryAt ? `, nova tentativa em ${Math.round((catalog.retryAt - Date.now()) / 60000)} min` : ""}${itemsEndpoint.viaProduct ? `, ${itemsEndpoint.viaProduct} preços pela ficha do produto (${itemsEndpoint.sample})` : ""}${errorSample.text ? ` | exemplo: ${errorSample.text}` : ""}`);
     return catalog.offers;
   })().finally(() => {
     catalog.loading = null;
@@ -418,3 +427,26 @@ const loadSearch = async (query: string): Promise<DealOffer[]> => {
 /** Com palavra-chave, busca no catálogo; sem, usa os mais vendidos das categorias e subcategorias (em rodízio). */
 export const officialMlOffers = async (query: string): Promise<DealOffer[]> =>
   query.trim() ? loadSearch(query) : loadCatalog();
+
+/**
+ * Diagnóstico: lê os mais vendidos de uma categoria e a ficha de alguns produtos e devolve só dados públicos
+ * (preço, preço antigo, campos da ficha). Nunca devolve o token. Usado à mão no container da API.
+ */
+export const mlProbe = async (categoryId = "MLB1051", count = 3) => {
+  const data = await apiGet(`/highlights/MLB/category/${categoryId}`);
+  const ids = (Array.isArray(data?.content) ? data.content : [])
+    .filter((entry: any) => entry?.type === "PRODUCT")
+    .slice(0, count)
+    .map((entry: any) => String(entry.id));
+  const out: unknown[] = [];
+  for (const id of ids) {
+    try {
+      const full = await apiGet(`/products/${id}`);
+      const winner = full?.buy_box_winner;
+      out.push({ id, status: full?.status, keys: Object.keys(full || {}), winner: winner ? { price: winner.price, original_price: winner.original_price, item_id: winner.item_id } : null });
+    } catch (err) {
+      out.push({ id, error: errorLabel(err) });
+    }
+  }
+  return out;
+};
