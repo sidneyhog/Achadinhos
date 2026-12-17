@@ -4,6 +4,7 @@ import { DealOffer, scoreOffer } from "./types";
 import { varietyOrder } from "./variety";
 import { applyMlTracking, MlTracking } from "./mlAffiliate";
 import { errorSummary, mlOfficialConfigured, officialErrors, officialMlOffers } from "./mlOfficial";
+import { portalMlOffers, portalStatus } from "./mlPortal";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
@@ -429,6 +430,12 @@ export const searchMercadoLivre = async (
       offers = [];
     }
   }
+  // Vitrine do portal de afiliados com o cookie DESTA empresa: traz preço e desconto, que a API oficial parou de dar.
+  // A URL vem limpa; a etiqueta da empresa entra no fim desta função (applyMlTracking) e no gerador oficial.
+  if (!offers.length && cookie) {
+    offers = await portalMlOffers(cookie, query);
+    if (!offers.length && query.trim()) offers = await portalMlOffers(cookie, "");
+  }
   if (!offers.length && Date.now() >= apiPausedUntil) {
     try {
       offers = await fromApi(query);
@@ -447,7 +454,7 @@ export const searchMercadoLivre = async (
     const hint = official
       ? "A API oficial não trouxe ofertas com desconto agora; o robô tenta de novo na próxima rodada."
       : "Configure ML_CLIENT_ID e ML_CLIENT_SECRET na stack para usar a API oficial do Mercado Livre.";
-    throw new Error(`o Mercado Livre não devolveu ofertas para este servidor (${officialPart}busca: ${lastFetch.api || "sem resposta"}; página de ofertas: ${lastFetch.page || "sem resposta"}). ${hint}`);
+    throw new Error(`o Mercado Livre não devolveu ofertas para este servidor (${officialPart}portal de afiliados: ${cookie ? portalStatus.last || "sem resposta" : "sem cookie do ML salvo"}; busca: ${lastFetch.api || "sem resposta"}; página de ofertas: ${lastFetch.page || "sem resposta"}). ${hint}`);
   }
   const wanted = offers.filter(offer => matchesQuery(offer, query));
   // Sorteio ponderado em vez de "maior desconto primeiro": o corte de 300 pegava sempre as mesmas

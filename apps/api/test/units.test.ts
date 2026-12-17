@@ -596,6 +596,8 @@ test("Mercado Livre: uma leitura do catálogo serve todas as empresas", async (t
   const cookies: string[] = [];
   t.mock.method(axios, "get", async (url: string, config: { headers?: Record<string, string> }) => {
     if (url.includes("api.mercadolibre.com")) throw Object.assign(new Error("forbidden"), { response: { status: 403 } });
+    // Portal de afiliados fora deste teste: sessão pedindo login, e a busca cai na página de ofertas.
+    if (url.includes("/afiliados/hub")) return { status: 302, headers: { location: "https://www.mercadolivre.com.br/jms/mlb/lgz/login" }, data: "" };
     pages += 1;
     cookies.push(String(config?.headers?.Cookie || ""));
     const ctx = { appProps: { pageProps: { data: { items: [{ card: card(`MLB${pages}`) }] } } } };
@@ -883,4 +885,92 @@ test("ML: login da conta manda PKCE S256 e o verifier volta do state", async () 
   assert.notEqual(pkcePair().verifier, verifier);
   assert.deepEqual(parseState(JSON.stringify({ owner: 7, verifier })), { ownerId: 7, verifier });
   assert.deepEqual(parseState("7"), { ownerId: 7, verifier: "" });
+});
+
+const portalCard = (over: Record<string, unknown> = {}) => ({
+  metadata: {
+    id: "MLB4189368533",
+    product_id: "MLB54514525",
+    url: "www.mercadolivre.com.br/balanca-digital/p/MLB54514525",
+    url_params: "?pdp_filters=item_id:MLB4189368533&extra_comm=true&brand_comm=false&matt_word=OUTRO&ref=XYZ",
+    ...over
+  },
+  pictures: { pictures: [{ id: "603981-MLA115262802698_082026" }] },
+  components: [
+    { type: "title", title: { text: "Balança  Digital Bioimpedância" } },
+    { type: "price", price: { previous_price: { value: 84.9, currency: "BRL" }, current_price: { value: 25.19, currency: "BRL" }, discount_label: { text: "70% OFF no Pix" } } }
+  ]
+});
+
+test("ML portal: cartão da vitrine vira oferta com preço, desconto, foto e URL sem afiliado de ninguém", async () => {
+  const { portalCardOffer } = await import("../src/deals/mlPortal");
+  const offer = portalCardOffer(portalCard())!;
+  assert.equal(offer.externalId, "MLB4189368533");
+  assert.equal(offer.title, "Balança Digital Bioimpedância");
+  assert.equal(offer.priceCents, 2519);
+  assert.equal(offer.originalPriceCents, 8490);
+  assert.equal(offer.discountPercent, 70);
+  assert.equal(offer.pix, true);
+  assert.equal(offer.imageUrl, "https://http2.mlstatic.com/D_NQ_NP_603981-MLA115262802698_082026-O.webp");
+  assert.equal(offer.url, "https://www.mercadolivre.com.br/balanca-digital/p/MLB54514525?pdp_filters=item_id%3AMLB4189368533");
+  assert.doesNotMatch(offer.url, /matt_|ref=|extra_comm|brand_comm/);
+});
+
+test("ML portal: sem preço antigo, preço antigo menor, outra moeda ou fora do ML não vira oferta", async () => {
+  const { portalCardOffer } = await import("../src/deals/mlPortal");
+  const semAntigo = portalCard();
+  (semAntigo.components[1] as any).price.previous_price = undefined;
+  assert.equal(portalCardOffer(semAntigo), null);
+  const antigoMenor = portalCard();
+  (antigoMenor.components[1] as any).price.previous_price.value = 20;
+  assert.equal(portalCardOffer(antigoMenor), null);
+  const dolar = portalCard();
+  (dolar.components[1] as any).price.current_price.currency = "USD";
+  assert.equal(portalCardOffer(dolar), null);
+  assert.equal(portalCardOffer(portalCard({ url: "https://golpe.com/p/MLB1" })), null);
+});
+
+test("ML portal: a mesma oferta sai com a etiqueta de cada empresa, nunca com a de outra", async () => {
+  const { portalCardOffer } = await import("../src/deals/mlPortal");
+  const { applyMlTracking } = await import("../src/deals/mlAffiliate");
+  const offer = portalCardOffer(portalCard())!;
+  const empresaA = { params: [["matt_word", "EMPRESA_A"], ["matt_tool", "111"], ["forceInApp", "true"]] as Array<[string, string]>, code: "" };
+  const empresaB = { params: [["matt_word", "EMPRESA_B"], ["matt_tool", "222"], ["forceInApp", "true"]] as Array<[string, string]>, code: "" };
+  const linkA = new URL(applyMlTracking(offer.url, empresaA));
+  const linkB = new URL(applyMlTracking(offer.url, empresaB));
+  assert.equal(linkA.searchParams.get("matt_word"), "EMPRESA_A");
+  assert.equal(linkA.searchParams.get("matt_tool"), "111");
+  assert.equal(linkB.searchParams.get("matt_word"), "EMPRESA_B");
+  assert.equal(linkB.searchParams.get("matt_tool"), "222");
+  assert.doesNotMatch(linkA.toString(), /EMPRESA_B|OUTRO|ref=/);
+  assert.doesNotMatch(linkB.toString(), /EMPRESA_A|OUTRO|ref=/);
+});
+
+test("ML portal: lê várias páginas sem repetir e para na página vazia", async () => {
+  const { readPortal, portalOffsets } = await import("../src/deals/mlPortal");
+  assert.deepEqual(portalOffsets(0), [0, 18, 36]);
+  assert.deepEqual(portalOffsets(50).every(n => n % 18 === 0 && n <= 900), true);
+  const bodies: any[] = [];
+  const pages: Record<number, any[]> = {
+    0: [portalCard(), portalCard({ id: "MLB2" })],
+    18: [portalCard({ id: "MLB2" }), portalCard({ id: "MLB3" })],
+    36: []
+  };
+  const offers = await readPortal(async body => {
+    bodies.push(body);
+    return { polycard_client_model: { polycards: pages[body.offset as number] } };
+  }, " fone ", [0, 18, 36, 54]);
+  assert.deepEqual(offers.map(o => o.externalId), ["MLB4189368533", "MLB2", "MLB3"]);
+  assert.equal(bodies.length, 3);
+  assert.deepEqual(bodies[0], { search: "fone", sort: "relevance", filters: [], offset: 0 });
+});
+
+test("ML portal: acervo junta rodadas e descarta o que passou de 3 horas", async () => {
+  const { mergePortalPool, portalCardOffer, PORTAL_POOL_MS } = await import("../src/deals/mlPortal");
+  const pool = new Map();
+  const a = portalCardOffer(portalCard())!;
+  const b = portalCardOffer(portalCard({ id: "MLB2" }))!;
+  assert.equal(mergePortalPool(pool, [a], 0).length, 1);
+  assert.equal(mergePortalPool(pool, [b], 1000).length, 2);
+  assert.deepEqual(mergePortalPool(pool, [], PORTAL_POOL_MS + 500).map(o => o.externalId), ["MLB2"]);
 });
