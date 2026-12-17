@@ -1037,3 +1037,31 @@ test("ML portal: sem saldo no meio da leitura, para e fica com o que já veio", 
   assert.equal(calls, 2);
   assert.equal(ended, false, "falta de saldo não é fim da fila");
 });
+
+test("Cobrança: número do dono vira contato do WhatsApp e só manda em horário comercial", async () => {
+  const { billingJid, billingHourOk } = await import("../src/reminders");
+  assert.equal(billingJid("(19) 99712-3456"), "5519997123456@s.whatsapp.net");
+  assert.equal(billingJid("+55 19 99712-3456"), "5519997123456@s.whatsapp.net");
+  assert.equal(billingJid("1932345678"), "551932345678@s.whatsapp.net");
+  assert.equal(billingJid("123"), "");
+  assert.equal(billingJid(""), "");
+  assert.equal(billingHourOk(new Date("2026-12-17T13:00:00Z")), true, "10h em Brasília");
+  assert.equal(billingHourOk(new Date("2026-12-17T23:30:00Z")), false, "20h30 em Brasília");
+  assert.equal(billingHourOk(new Date("2026-12-18T09:36:00Z")), false, "6h36 em Brasília");
+});
+
+test("Cobrança: mensagem leve com o resultado do robô, valor e link de pagamento", async () => {
+  const { billingMessage } = await import("../src/reminders");
+  const ends = new Date("2026-12-18T09:36:33Z");
+  const amanha = billingMessage({ owner: "Robson Ribeiro", days: 1, ends, posts: 1234, priceCents: 3990, link: "https://nubank.com.br/cobrar/x" });
+  assert.match(amanha, /^Fala, Robson!/);
+  assert.match(amanha, /vence \*amanhã\* \(18\/12\)/);
+  assert.match(amanha, /1\.234 ofertas/);
+  assert.match(amanha, /R\$\s?39,90/);
+  assert.match(amanha, /👉 https:\/\/nubank\.com\.br\/cobrar\/x/);
+  assert.match(amanha, /Se já pagou, desconsidera/);
+  const venceu = billingMessage({ owner: "", days: 0, ends, posts: 0, priceCents: 0, link: "https://site/assinatura" });
+  assert.match(venceu, /mensalidade venceu \(18\/12\)/);
+  assert.doesNotMatch(venceu, /R\$/);
+  assert.match(venceu, /prontinho/);
+});
