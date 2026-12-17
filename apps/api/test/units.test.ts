@@ -873,3 +873,14 @@ test("ML: lista de anúncios recusada por política usa o vencedor da ficha e pa
   await assert.rejects(priceOfProduct(missing, "MLB9", now));
   assert.equal(itemsEndpoint.blockedUntil, 0);
 });
+
+test("ML: login da conta manda PKCE S256 e o verifier volta do state", async () => {
+  const crypto = await import("node:crypto");
+  const { pkcePair, parseState } = await import("../src/deals/mlUserAuth");
+  const { verifier, challenge } = pkcePair();
+  assert.match(verifier, /^[A-Za-z0-9_-]{43,128}$/);
+  assert.equal(challenge, crypto.createHash("sha256").update(verifier).digest("base64url"));
+  assert.notEqual(pkcePair().verifier, verifier);
+  assert.deepEqual(parseState(JSON.stringify({ owner: 7, verifier })), { ownerId: 7, verifier });
+  assert.deepEqual(parseState("7"), { ownerId: 7, verifier: "" });
+});

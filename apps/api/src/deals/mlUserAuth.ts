@@ -47,14 +47,40 @@ export const mlUserStatus = async () => {
   };
 };
 
-/** Começa o login: guarda um state aleatório por 10 min (contra CSRF) e devolve o endereço de autorização do ML. */
+/** Par PKCE (S256). O app do ML está com "PKCE necessário" ligado: sem code_challenge o login é recusado. Exportada para teste. */
+export const pkcePair = () => {
+  const verifier = crypto.randomBytes(48).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  return { verifier, challenge };
+};
+
+/** O state guarda quem começou o login e o verifier do PKCE. Aceita o formato antigo (só o id). Exportada para teste. */
+export const parseState = (raw: string): { ownerId: number; verifier: string } => {
+  try {
+    const data = JSON.parse(raw);
+    if (data && typeof data === "object") return { ownerId: Number(data.owner) || 0, verifier: String(data.verifier || "") };
+  } catch {
+    // formato antigo
+  }
+  return { ownerId: Number(raw) || 0, verifier: "" };
+};
+
+/** Começa o login: guarda state e verifier por 10 min (contra CSRF) e devolve o endereço de autorização do ML. */
 export const mlAuthorizeUrl = async (publicUrl: string, adminId: number): Promise<string> => {
   const redis = getRedis();
   if (!redis) throw new Error("Redis indisponível: o login com o Mercado Livre precisa dele para validar o retorno.");
   if (!clientId() || !clientSecret()) throw new Error("ML_CLIENT_ID e ML_CLIENT_SECRET não estão na stack.");
   const state = crypto.randomBytes(24).toString("hex");
-  await redis.set(`${STATE_PREFIX}${state}`, String(adminId), "EX", 600);
-  const params = new URLSearchParams({ response_type: "code", client_id: clientId(), redirect_uri: mlRedirectUri(publicUrl), state });
+  const { verifier, challenge } = pkcePair();
+  await redis.set(`${STATE_PREFIX}${state}`, JSON.stringify({ owner: adminId, verifier }), "EX", 600);
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId(),
+    redirect_uri: mlRedirectUri(publicUrl),
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256"
+  });
   return `${AUTH}?${params.toString()}`;
 };
 
@@ -70,12 +96,15 @@ const saveTokens = async (data: { access_token?: string; refresh_token?: string;
 export const mlFinishLogin = async (publicUrl: string, code: string, state: string) => {
   const redis = getRedis();
   if (!redis || !/^[a-f0-9]{48}$/.test(state)) throw new Error("Retorno do login inválido. Comece de novo pelo super admin.");
-  const owner = await redis.get(`${STATE_PREFIX}${state}`);
-  if (!owner) throw new Error("O login expirou ou já foi usado. Comece de novo pelo super admin.");
+  const saved = await redis.get(`${STATE_PREFIX}${state}`);
+  if (!saved) throw new Error("O login expirou ou já foi usado. Comece de novo pelo super admin.");
   await redis.del(`${STATE_PREFIX}${state}`);
+  const { ownerId, verifier } = parseState(saved);
+  const body = new URLSearchParams({ grant_type: "authorization_code", client_id: clientId(), client_secret: clientSecret(), code, redirect_uri: mlRedirectUri(publicUrl) });
+  if (verifier) body.set("code_verifier", verifier);
   const { data } = await axios.post(
     `${API}/oauth/token`,
-    new URLSearchParams({ grant_type: "authorization_code", client_id: clientId(), client_secret: clientSecret(), code, redirect_uri: mlRedirectUri(publicUrl) }).toString(),
+    body.toString(),
     { headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, timeout: TIMEOUT_MS }
   );
   const access = await saveTokens(data);
@@ -87,7 +116,7 @@ export const mlFinishLogin = async (publicUrl: string, code: string, state: stri
     nickname = "";
   }
   await q("UPDATE platform_settings SET ml_user_id = $1, ml_user_nick = $2, ml_user_connected_at = now() WHERE id = 1", [String(data.user_id || ""), nickname]);
-  return { nickname, ownerId: Number(owner) };
+  return { nickname, ownerId };
 };
 
 export const mlDisconnect = async () => {
