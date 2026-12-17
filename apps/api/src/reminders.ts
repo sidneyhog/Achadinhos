@@ -57,20 +57,16 @@ type DueRow = {
   price_cents: number | null;
 };
 
-/** Cobrança pelo WhatsApp da empresa da plataforma. Grava um aviso próprio (wa_due_...) só depois de enviar, então tenta de novo no próximo tick se o WhatsApp estiver fora. */
-const remindByWhatsApp = async (row: DueRow, days: number, ends: Date, senderCompany: number, publicUrl: string) => {
-  if (!WHATSAPP_DUE_DAYS.has(days) || !billingHourOk(new Date())) return;
-  const kind = `wa_due_${days}:${ends.toISOString().slice(0, 10)}`;
-  const [done] = await q<{ id: number }>("SELECT id FROM notices WHERE company_id = $1 AND kind = $2", [row.id, kind]);
-  if (done) return;
+/** Manda a cobrança pelo WhatsApp conectado da empresa da plataforma e registra o aviso (enviado ou falhou). */
+const sendBilling = async (row: DueRow, days: number, ends: Date, senderCompany: number, publicUrl: string, kind: string, title: string) => {
   const jid = billingJid(row.phone);
-  if (!jid) return;
+  if (!jid) return { ok: false, error: "O dono desta empresa não tem celular cadastrado." };
   const [sender] = await q<{ id: number }>(
     "SELECT id FROM whatsapp_sessions WHERE company_id = $1 AND enabled = true AND status = 'connected' ORDER BY id LIMIT 1",
     [senderCompany]
   );
   const live = sender ? getLive(sender.id) : null;
-  if (!sender || !live) return;
+  if (!sender || !live) return { ok: false, error: "O WhatsApp da sua empresa está desconectado. Conecte e tente de novo." };
   const [stats] = await q<{ posts: number }>(
     "SELECT count(*)::int AS posts FROM posts WHERE company_id = $1 AND status = 'sent' AND created_at > now() - interval '30 days'",
     [row.id]
@@ -78,37 +74,57 @@ const remindByWhatsApp = async (row: DueRow, days: number, ends: Date, senderCom
   const cycle = row.cycle || "monthly";
   const link = row.pay_links?.[cycle] || row.pay_links?.monthly || `${publicUrl.replace(/\/+$/, "")}/assinatura`;
   const text = billingMessage({ owner: row.owner, days, ends, posts: stats?.posts || 0, priceCents: Number(row.price_cents ?? row.monthly_cents ?? 0), link });
-  let status = "sent";
-  let detail = jid.replace(/@.*/, "").replace(/\d(?=\d{4})/g, "*");
+  let error = "";
   try {
     await live.client.message.send(jid, text);
   } catch (err) {
-    status = "failed";
-    detail = String((err as Error).message || err).slice(0, 180);
+    error = String((err as Error).message || err).slice(0, 180);
   }
+  const detail = error || jid.replace(/@.*/, "").replace(/\d(?=\d{4})/g, "*");
   await q(
     `INSERT INTO notices (company_id, kind, title, body, channel, status, detail)
      VALUES ($1,$2,$3,$4,'whatsapp',$5,$6) ON CONFLICT (company_id, kind) DO NOTHING`,
-    [row.id, kind, `Cobrança pelo WhatsApp (${dayLabel(days)})`, text, status, detail]
+    [row.id, kind, title, text, error ? "failed" : "sent", detail]
   );
-  await audit(row.id, null, "remind", `Cobrança da mensalidade pelo WhatsApp: ${status === "sent" ? "enviada" : "falhou"}`);
+  await audit(row.id, null, "remind", `${title}: ${error ? "falhou" : "enviada"}`);
+  return error ? { ok: false, error: `O WhatsApp não entregou: ${error}` } : { ok: true };
 };
 
-export const remindDue = async () => {
-  const platform = await loadPlatform();
-  const wanted = new Set(String(platform.warn_days || "7,3,1").split(",").map((item) => Number(item.trim())).filter((item) => Number.isFinite(item)));
-  wanted.add(0);
-  const rows = await q<DueRow>(
-    `SELECT c.id, c.name, u.email, u.name AS owner, u.phone, coalesce(s.current_period_end, s.trial_ends_at) AS ends_at,
+/** Cobrança automática: grava o aviso só depois de tentar, então tenta de novo no próximo tick se o WhatsApp estiver fora. */
+const remindByWhatsApp = async (row: DueRow, days: number, ends: Date, senderCompany: number, publicUrl: string) => {
+  if (!WHATSAPP_DUE_DAYS.has(days) || !billingHourOk(new Date())) return;
+  const kind = `wa_due_${days}:${ends.toISOString().slice(0, 10)}`;
+  const [done] = await q<{ id: number }>("SELECT id FROM notices WHERE company_id = $1 AND kind = $2", [row.id, kind]);
+  if (done || !billingJid(row.phone)) return;
+  await sendBilling(row, days, ends, senderCompany, publicUrl, kind, `Cobrança pelo WhatsApp (${dayLabel(days)})`);
+};
+
+const DUE_SQL = `SELECT c.id, c.name, u.email, u.name AS owner, u.phone, coalesce(s.current_period_end, s.trial_ends_at) AS ends_at,
             s.cycle, s.status AS sub_status, p.pay_links, p.monthly_cents,
             CASE s.cycle WHEN 'yearly' THEN p.yearly_cents WHEN 'quarterly' THEN p.quarterly_cents WHEN 'semiannual' THEN p.semiannual_cents ELSE p.monthly_cents END AS price_cents
      FROM subscriptions s
      JOIN companies c ON c.id = s.company_id
      LEFT JOIN plans p ON p.id = s.plan_id
      JOIN LATERAL (SELECT name, email, phone FROM users WHERE company_id = c.id AND role = 'owner' ORDER BY id LIMIT 1) u ON true
-     WHERE c.status = 'active' AND NOT c.courtesy AND s.status IN ('trialing', 'active')
-       AND coalesce(s.current_period_end, s.trial_ends_at) IS NOT NULL`
-  );
+     WHERE NOT c.courtesy AND coalesce(s.current_period_end, s.trial_ends_at) IS NOT NULL`;
+
+/** Botão "Cobrar" do admin: manda agora, a qualquer hora, com o texto certo para quanto falta (ou "venceu"). */
+export const sendBillingNow = async (companyId: number): Promise<{ ok: boolean; error?: string }> => {
+  const platform = await loadPlatform();
+  const senderCompany = Number(platform.billing_company_id) || 1;
+  if (!companyId || companyId === senderCompany) return { ok: false, error: "Escolha a empresa de um cliente." };
+  const [row] = await q<DueRow>(`${DUE_SQL} AND c.id = $1`, [companyId]);
+  if (!row) return { ok: false, error: "Empresa sem assinatura para cobrar (ou é cortesia)." };
+  const ends = new Date(row.ends_at);
+  const days = Math.max(0, Math.ceil((ends.getTime() - Date.now()) / 86400000));
+  return sendBilling(row, days, ends, senderCompany, platform.public_url || "", `wa_manual:${Date.now()}`, "Cobrança pelo WhatsApp (manual)");
+};
+
+export const remindDue = async () => {
+  const platform = await loadPlatform();
+  const wanted = new Set(String(platform.warn_days || "7,3,1").split(",").map((item) => Number(item.trim())).filter((item) => Number.isFinite(item)));
+  wanted.add(0);
+  const rows = await q<DueRow>(`${DUE_SQL} AND c.status = 'active' AND s.status IN ('trialing', 'active')`);
   const mailOn = await smtpReady();
   const senderCompany = Number(platform.billing_company_id) || 1;
   for (const row of rows) {

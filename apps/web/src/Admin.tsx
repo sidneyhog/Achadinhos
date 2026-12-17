@@ -327,6 +327,7 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
       suspend: { title: "Suspender", text: `Suspender ${company.name}? O robô para de publicar.`, confirm: "Suspender", done: `${company.name} foi suspensa.`, run: () => api(`/api/admin/companies/${id}`, { method: "PATCH", body: JSON.stringify({ status: "suspended" }) }) },
       block: { title: "Bloquear", text: `Bloquear ${company.name}? O login dessa empresa passa a ser recusado.`, confirm: "Bloquear", done: `${company.name} foi bloqueada.`, run: () => api(`/api/admin/companies/${id}`, { method: "PATCH", body: JSON.stringify({ status: "blocked" }) }) },
       cancel: { title: "Cancelar", text: `Cancelar a assinatura de ${company.name}? A empresa fica suspensa.`, confirm: "Cancelar assinatura", done: `A assinatura de ${company.name} foi cancelada.`, run: () => api(`/api/admin/companies/${id}/cancel`, { method: "POST" }) },
+      charge: { title: "Cobrar no WhatsApp", text: `Mandar agora a mensagem de cobrança da mensalidade para o WhatsApp do dono de ${company.name}? Sai pelo WhatsApp conectado da sua empresa.`, confirm: "Enviar cobrança", done: `Cobrança enviada para ${company.name}.`, run: () => api(`/api/admin/companies/${id}/charge`, { method: "POST" }) },
       delete: { title: "Excluir empresa", text: `Excluir ${company.name}? Os dados dessa empresa saem juntos.`, confirm: "Excluir", done: `${company.name} foi excluída.`, run: () => api(`/api/admin/companies/${id}`, { method: "DELETE" }) }
     };
     const job = jobs[action];
@@ -498,7 +499,7 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
                 <article className="sx-card">
                   <span>Empresas vencendo</span>
                   <strong style={{ fontSize: 28 }}>{num(board.due?.length || 0)}</strong>
-                  <ul className="sx-due">{(board.due || []).slice(0, 4).map((item: any) => <li key={item.id}><b>{item.name}</b><small>{day(item.ends_at)}</small></li>)}</ul>
+                  <ul className="sx-due">{(board.due || []).slice(0, 4).map((item: any) => <li key={item.id}><b>{item.name}</b><small>{day(item.ends_at)}</small><button type="button" className="sx-btn" title="Mandar a cobrança da mensalidade no WhatsApp do cliente" onClick={() => act(item, "charge")}>Cobrar</button></li>)}</ul>
                   {!board.due?.length ? <p className="sx-note">Ninguém nos próximos 7 dias.</p> : null}
                 </article>
                 <article className="sx-card"><span>Cancelamentos</span><strong style={{ fontSize: 36, letterSpacing: "-0.05em" }}>{num(metrics.canceled || 0)}</strong><p className="sx-note">assinaturas com status cancelado</p><p className="sx-note">{num((metrics.trial_expired || 0) + (metrics.period_expired || 0))} vencidas agora</p></article>
@@ -1027,6 +1028,7 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
             <footer className="sx-drawer__foot">
               <div className="sx-actions">
                 <button type="button" className="sx-btn is-solid" onClick={() => act(detail, "enter")}>Entrar como cliente</button>
+                {!detail.courtesy ? <button type="button" className="sx-btn" onClick={() => act(detail, "charge")}>Cobrar no WhatsApp</button> : null}
                 <button type="button" className="sx-btn is-danger" onClick={() => act(detail, "delete")}>Excluir</button>
               </div>
             </footer>

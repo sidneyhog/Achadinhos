@@ -210,6 +210,7 @@ button.sx-alert { color: inherit; }
 .sx-due { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
 .sx-due li { display: flex; justify-content: space-between; gap: 8px; align-items: center; font-size: 14px; }
 .sx-due small { color: var(--muted); }
+.sx-due li .sx-btn { padding: 4px 10px; font-size: 12px; min-height: 0; }
 
 .sx-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .sx-body > * { min-width: 0; }
