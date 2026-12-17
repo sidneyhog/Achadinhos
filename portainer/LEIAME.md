@@ -29,7 +29,7 @@ As imagens (`ghcr.io/sidneyhog/achadinhos-api` e `-web`) são geradas pelo GitHu
 2. **Portainer → Stacks → achadinhos → Editor:** cole o `achadinhos-stack.yml` novo, ou crie a variável `DOMINIO` com o novo endereço, e clique em **Update the stack**.
 3. **Painel no endereço novo → Integrações → PagBank → Salvar**, sem mudar nada. É isso que grava o novo "Site", usado nos links rastreados das ofertas e no login do Mercado Livre.
 4. **Mercado Livre:** no app de desenvolvedor do ML, troque a URL de redirecionamento pela que aparece em Integrações e conecte a conta de novo.
-5. Mantenha o domínio antigo no ar enquanto der: os links `/go/` e os códigos curtos já enviados nos grupos continuam apontando para ele.
+5. O stack atende o domínio novo (`DOMINIO`) e o antigo (`DOMINIO_ANTIGO`) ao mesmo tempo: os links `/go/` e os códigos curtos já enviados nos grupos continuam funcionando. Mantenha o registro DNS do antigo enquanto der.
 
 ## Se não abrir
 
