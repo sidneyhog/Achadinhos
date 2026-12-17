@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { q } from "../db";
+import { notifyOwner } from "../notify";
 
 export type LiveSession = {
   client: {
@@ -195,7 +196,18 @@ export const startSession = async (row: { id: number; company_id: number; name: 
       if (stopping.has(row.id)) return;
       if (event.status === "open") {
         await setStatus(row.id, { status: "connected", qr: "", qr_at: null, connected_at: new Date(), last_error: null });
+        // Voltou: o aviso de desconexão desta conexão deixa de valer.
+        await q("UPDATE notices SET read_at = now() WHERE company_id = $1 AND kind LIKE $2 AND read_at IS NULL", [row.company_id, `wa_down:${row.id}:%`]);
         return;
+      }
+      if (event.isLogout) {
+        // O aparelho saiu da conexão: o robô para de publicar nela até alguém ler o QR de novo. Um aviso por dia.
+        void notifyOwner(
+          row.company_id,
+          `wa_down:${row.id}:${new Date().toISOString().slice(0, 10)}`,
+          `O WhatsApp ${row.name} desconectou`,
+          `A conexão ${row.name} saiu do aparelho e o robô parou de publicar por ela. Entre em Conexões, toque em Conectar e leia o QR Code de novo.`
+        ).catch(err => console.error("[zapo] aviso de desconexão", (err as Error).message));
       }
       await setStatus(row.id, event.isLogout
         ? { status: "disconnected", reset_auth: true, last_error: "O WhatsApp desconectou este aparelho. Toque em Conectar e leia o QR Code de novo." }

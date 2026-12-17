@@ -35,6 +35,7 @@ Portainer → *Services* → `achadinhos_achadinhos-api` → *Logs*. No primeiro
   ```bash
   docker exec $(docker ps -q -f name=achadinhos_achadinhos-db) pg_dump -U achadinhos achadinhos > achadinhos-$(date +%F).sql
   ```
+- **Backup automático (banco e sessões de WhatsApp):** `instalador/backup.sh` funciona com esta stack. O passo a passo, com a cópia para fora da VPS e o agendamento diário, está em [INSTALACAO.md](../INSTALACAO.md#backup-automático).
 
 ## Opcional
 

@@ -9,7 +9,7 @@ type Billing = {
   awaiting: { id: number; amountCents: number; cycle: string; createdAt: string; link: string } | null;
   plan: { slug: string; name: string; prices: Record<string, number | null> };
   plans: Array<{ slug: string; name: string; maxGroups: number | null; maxConnections: number | null; prices: Record<string, number | null>; links?: Record<string, "pix" | "page" | "nubank"> }>;
-  subscription: { status: string; cycle: string | null; trialEndsAt: string | null; currentPeriodEnd: string | null; companyStatus: string; courtesy?: boolean };
+  subscription: { status: string; cycle: string | null; trialEndsAt: string | null; currentPeriodEnd: string | null; canceledAt?: string | null; companyStatus: string; courtesy?: boolean };
   taxIdHint: string;
   open: Invoice | null;
   history: Invoice[];
@@ -131,11 +131,38 @@ Segue o comprovante:`;
     }
   };
 
+  const cancelPlan = async () => {
+    if (!window.confirm("Cancelar a assinatura? O robô continua publicando até o fim do período já pago e depois para. Você pode desfazer até lá.")) return;
+    setBusy(true);
+    try {
+      const result = await api<{ endsAt: string | null }>("/api/billing/cancel", { method: "POST" });
+      tell("Assinatura cancelada", result.endsAt ? `O robô publica até ${day(result.endsAt)} e depois para. Não haverá nova cobrança.` : "Não haverá nova cobrança.");
+      await load();
+    } catch (err) {
+      tell("Não cancelou", err instanceof Error ? err.message : "Falha", "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const undoCancel = async () => {
+    setBusy(true);
+    try {
+      await api("/api/billing/cancel/undo", { method: "POST" });
+      tell("Cancelamento desfeito", "A assinatura segue normal e os avisos de vencimento voltam.");
+      await load();
+    } catch (err) {
+      tell("Não desfez", err instanceof Error ? err.message : "Falha", "bad");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!data) return <section className="aff-block"><p>Carregando…</p></section>;
   const sub = data.subscription;
   const ends = sub.status === "trialing" ? sub.trialEndsAt : sub.currentPeriodEnd;
   const late = ends ? new Date(ends).getTime() < Date.now() : false;
-  const statusText = sub.courtesy ? "Cortesia" : sub.companyStatus === "suspended" ? "Suspensa: pague para voltar a publicar" : sub.status === "trialing" ? (late ? "Teste encerrado" : "Teste grátis") : sub.status === "active" ? (late ? "Vencida" : "Ativa") : "Cancelada";
+  const canceled = Boolean(sub.canceledAt) && sub.status !== "canceled";
+  const statusText = sub.courtesy ? "Cortesia" : canceled ? (late ? "Cancelada" : "Cancelada, vale até o fim do período") : sub.companyStatus === "suspended" ? "Suspensa: pague para voltar a publicar" : sub.status === "trialing" ? (late ? "Teste encerrado" : "Teste grátis") : sub.status === "active" ? (late ? "Vencida" : "Ativa") : "Cancelada";
   const left = invoice?.expiresAt ? Math.max(0, Math.floor((new Date(invoice.expiresAt).getTime() - now) / 1000)) : 0;
   const expired = invoice?.status === "expired" || (invoice?.status === "pending" && invoice.expiresAt && left === 0);
   // Plano escolhido na hora de pagar: o Pix sai com o preço dele, e a troca só vale quando o pagamento é confirmado.
@@ -259,6 +286,22 @@ Segue o comprovante:`;
             )}
           </article>
         )}
+
+        {!sub.courtesy && canceled && !late ? (
+          <article className="aff-pref">
+            <strong>Cancelamento pedido em {day(sub.canceledAt)}</strong>
+            <small>O robô publica até {day(ends)} e depois para. Não haverá nova cobrança. Se pagar um novo período, a assinatura volta ao normal.</small>
+            <button type="button" disabled={busy} onClick={undoCancel}>Desfazer cancelamento</button>
+          </article>
+        ) : null}
+
+        {!sub.courtesy && !canceled && ["trialing", "active"].includes(sub.status) && sub.companyStatus === "active" && !late ? (
+          <article className="aff-pref">
+            <strong>Cancelar assinatura</strong>
+            <small>O robô continua publicando até {day(ends)} e depois para.</small>
+            <button type="button" disabled={busy} onClick={cancelPlan}>Cancelar assinatura</button>
+          </article>
+        ) : null}
 
         {data.history.length ? (
           <article className="aff-pref">

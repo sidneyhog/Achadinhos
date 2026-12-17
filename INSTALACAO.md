@@ -329,3 +329,19 @@ sudo docker compose exec -T postgres psql -U achadinhos achadinhos < backup-AAAA
 ```
 
 Apagar o volume (`docker compose down -v`) apaga empresas, usuários e sessões de WhatsApp. Não há como desfazer sem um backup.
+
+### Backup automático
+
+`instalador/backup.sh` salva o banco e as sessões de WhatsApp numa pasta da VPS (`/var/backups/achadinhos`, 7 dias guardados) e, se você quiser, manda uma cópia para fora dela com o [rclone](https://rclone.org) (Google Drive, Dropbox, S3 e outros). Funciona na instalação com Docker Compose e na stack do Portainer.
+
+1. Teste uma vez à mão: `sudo bash /home/deploy/achadinhos/instalador/backup.sh`. Ele mostra o arquivo de cada parte e o tamanho.
+2. Para a cópia fora da VPS, instale o rclone (`sudo apt install rclone`), crie o destino com `sudo rclone config` (por exemplo um remoto chamado `drive`) e rode de novo com `RCLONE_DESTINO=drive:achadinhos-backup`. Sem isso o backup some junto com a VPS.
+3. Agende para todo dia às 3h com `sudo crontab -e` e esta linha:
+
+   ```
+   0 3 * * * RCLONE_DESTINO=drive:achadinhos-backup bash /home/deploy/achadinhos/instalador/backup.sh >> /var/log/achadinhos-backup.log 2>&1
+   ```
+
+4. Uma vez, restaure um backup num servidor de teste para ter certeza de que ele volta: `gunzip -c achadinhos-banco-AAAA-MM-DD-HHMM.sql.gz | sudo docker compose exec -T postgres psql -U achadinhos achadinhos`.
+
+Na mesma VPS existem outros Postgres (Chatwoot, n8n). O script testa cada um e só usa aquele em que o banco `achadinhos` existe. Se ele não achar, rode com `PG_CONTAINER=<id do container>`; se achar mais de um volume de sessões, com `ZAPO_VOLUME=<nome>`.

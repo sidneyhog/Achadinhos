@@ -22,7 +22,7 @@ Responsáveis sugeridos: **Back** (backend), **Ops** (infra/DevOps), **Prod** (p
 | A-03 | Cobrança | Homologar Pix, cartão e boleto no sandbox, cobrindo pago, valor divergente, evento repetido, expiração e o sufixo `/pix` | Back + Prod | Roteiro executado e registrado |
 | A-04 | SEC-08 residual | **Feito em parte:** `APP_SECRET` e `ADMIN_PASSWORD` já são obrigatórios. Falta o script de recifragem para instalações que rodaram sem `APP_SECRET` (hoje elas sobem só com `ALLOW_DEFAULT_APP_SECRET=true`): recifrar `stores.secrets_enc`, `telegram_bots.token_enc`, `settings.ml_cookie_enc` e `platform_settings.*_enc` com a nova chave | Back + Ops | O script roda numa cópia do banco e as credenciais continuam abrindo; depois, remover `ALLOW_DEFAULT_APP_SECRET` |
 | A-05 | SEC-14 "Buscar agora" | Fazer a API publicar uma mensagem `achadinhos:deals:run` no Redis e o worker executar `runDueDeals(companyId)` (o lock por empresa já existe) | Back | Clicar em "Buscar agora" com o WhatsApp conectado publica no grupo; dois cliques seguidos não duplicam |
-| A-06 | SEC-30 Backup | Rotina diária de `pg_dump` mais cópia do volume `zapodata` para fora da VPS, com retenção de 7/30 dias | Ops | Restauração testada num servidor limpo, com a contagem de empresas, posts e faturas conferida |
+| A-06 | SEC-30 Backup | **Script pronto em `instalador/backup.sh` (falta agendar na VPS e testar a restauração).** Rotina diária de `pg_dump` mais cópia do volume `zapodata` para fora da VPS, com retenção de 7/30 dias | Ops | Restauração testada num servidor limpo, com a contagem de empresas, posts e faturas conferida |
 
 ## Médio prazo
 
