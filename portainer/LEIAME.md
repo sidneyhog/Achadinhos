@@ -1,12 +1,12 @@
 # Achadinhos no Portainer
 
-Stack: [`achadinhos-stack.yml`](achadinhos-stack.yml). Feito para a VPS com Orion (Swarm + Traefik na rede `DevTabeliao`, `websecure`, `letsencryptresolver`). Domínio: **achadinhos.nexiabr.site**.
+Stack: [`achadinhos-stack.yml`](achadinhos-stack.yml). Feito para a VPS com Orion (Swarm + Traefik na rede `DevTabeliao`, `websecure`, `letsencryptresolver`). Domínio: **achadinhos.nexiabr.online**.
 
 ## Subir (pelo celular dá)
 
-1. **DNS:** registro **A** `achadinhos` em `nexiabr.site` → IP da VPS. No Cloudflare, nuvem cinza.
+1. **DNS:** registro **A** `achadinhos` em `nexiabr.online` → IP da VPS. No Cloudflare, nuvem cinza.
 2. **Portainer → Stacks → Add stack** → nome `achadinhos` → cole o `achadinhos-stack.yml` → **Deploy the stack**. Não precisa preencher variável nenhuma.
-3. Espere 1 a 2 minutos e abra https://achadinhos.nexiabr.site
+3. Espere 1 a 2 minutos e abra https://achadinhos.nexiabr.online
 4. Entre com **admin@admin.com** / **admin123** e **troque a senha em Perfil na hora**.
 
 As imagens (`ghcr.io/sidneyhog/achadinhos-api` e `-web`) são geradas pelo GitHub a cada push no repositório.
@@ -21,7 +21,15 @@ As imagens (`ghcr.io/sidneyhog/achadinhos-api` e `-web`) são geradas pelo GitHu
 
 - **Planos:** crie um plano ativo para liberar o cadastro de clientes.
 - **Configurações → SMTP:** host `mail.2notasrioclaro.com.br`, porta `587`, usuário e senha da conta de e-mail e remetente. A senha fica cifrada no banco.
-- **Integrações (EFI):** Client ID, Secret e chave Pix. Para ver o segredo do webhook, abra Portainer → *Containers* → `achadinhos_achadinhos-api` → *Console* e rode `cat /data/segredos/segredos.json`. A URL a cadastrar na EFI é `https://achadinhos.nexiabr.site/api/billing/webhook?hmac=EFI_WEBHOOK_SECRET&ignorar=`.
+- **Integrações (EFI):** Client ID, Secret e chave Pix. Para ver o segredo do webhook, abra Portainer → *Containers* → `achadinhos_achadinhos-api` → *Console* e rode `cat /data/segredos/segredos.json`. A URL a cadastrar na EFI é `https://achadinhos.nexiabr.online/api/billing/webhook?hmac=EFI_WEBHOOK_SECRET&ignorar=`.
+
+## Trocar de domínio
+
+1. **DNS:** crie o registro **A** do novo subdomínio apontando para o IP da VPS (nuvem cinza no Cloudflare).
+2. **Portainer → Stacks → achadinhos → Editor:** cole o `achadinhos-stack.yml` novo, ou crie a variável `DOMINIO` com o novo endereço, e clique em **Update the stack**.
+3. **Painel no endereço novo → Integrações → PagBank → Salvar**, sem mudar nada. É isso que grava o novo "Site", usado nos links rastreados das ofertas e no login do Mercado Livre.
+4. **Mercado Livre:** no app de desenvolvedor do ML, troque a URL de redirecionamento pela que aparece em Integrações e conecte a conta de novo.
+5. Mantenha o domínio antigo no ar enquanto der: os links `/go/` e os códigos curtos já enviados nos grupos continuam apontando para ele.
 
 ## Se não abrir
 

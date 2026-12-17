@@ -138,7 +138,7 @@ services:
       labels:
         - traefik.enable=true
         - traefik.docker.network=${REDE_VPS:-DevTabeliao}
-        - traefik.http.routers.achadinhos.rule=Host(`${DOMINIO:-achadinhos.nexiabr.site}`)
+        - traefik.http.routers.achadinhos.rule=Host(`${DOMINIO:-achadinhos.nexiabr.online}`)
         - traefik.http.routers.achadinhos.entrypoints=${ENTRYPOINT_HTTPS:-websecure}
         - traefik.http.routers.achadinhos.tls=true
         - traefik.http.routers.achadinhos.tls.certresolver=${CERT_RESOLVER:-letsencryptresolver}
