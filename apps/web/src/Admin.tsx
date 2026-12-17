@@ -169,6 +169,13 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
 
   const load = async () => {
     const data = await api<any>("/api/admin/console");
+    // Endereço do site usado nos links das ofertas: se o super admin abriu o painel por outro domínio (troca de domínio),
+    // grava o novo sozinho. Antes só o "Salvar" da tela do PagBank fazia isso.
+    const origin = window.location.origin;
+    if (origin.startsWith("https://") && data.platform?.publicUrl !== origin) {
+      await api("/api/admin/platform", { method: "PUT", body: JSON.stringify({ publicUrl: origin }) }).catch(() => undefined);
+      data.platform = { ...data.platform, publicUrl: origin };
+    }
     setBoard(data);
     setEfi({
       clientId: data.platform.clientId || "",
