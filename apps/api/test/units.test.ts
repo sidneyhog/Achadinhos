@@ -951,6 +951,7 @@ test("ML portal: lê várias páginas sem repetir e para na página vazia", asyn
   assert.deepEqual(portalOffsets(0), [0, 18, 36]);
   assert.deepEqual(portalOffsets(50).every(n => n % 18 === 0 && n <= 900), true);
   const bodies: any[] = [];
+  let pauses = 0;
   const pages: Record<number, any[]> = {
     0: [portalCard(), portalCard({ id: "MLB2" })],
     18: [portalCard({ id: "MLB2" }), portalCard({ id: "MLB3" })],
@@ -959,10 +960,11 @@ test("ML portal: lê várias páginas sem repetir e para na página vazia", asyn
   const offers = await readPortal(async body => {
     bodies.push(body);
     return { polycard_client_model: { polycards: pages[body.offset as number] } };
-  }, " fone ", [0, 18, 36, 54]);
+  }, " fone ", [0, 18, 36, 54], async () => { pauses += 1; });
   assert.deepEqual(offers.map(o => o.externalId), ["MLB4189368533", "MLB2", "MLB3"]);
   assert.equal(bodies.length, 3);
   assert.deepEqual(bodies[0], { search: "fone", sort: "relevance", filters: [], offset: 0 });
+  assert.equal(pauses, 2, "espera entre uma página e outra, não antes da primeira");
 });
 
 test("ML portal: acervo junta rodadas e descarta o que passou de 3 horas", async () => {
@@ -973,4 +975,27 @@ test("ML portal: acervo junta rodadas e descarta o que passou de 3 horas", async
   assert.equal(mergePortalPool(pool, [a], 0).length, 1);
   assert.equal(mergePortalPool(pool, [b], 1000).length, 2);
   assert.deepEqual(mergePortalPool(pool, [], PORTAL_POOL_MS + 500).map(o => o.externalId), ["MLB2"]);
+});
+
+test("ML portal: teto de consultas por hora e pausa de 3 h depois de recusa do ML", async () => {
+  const { PortalBudget, PORTAL_HOURLY_CAP, PORTAL_PAUSE_MS } = await import("../src/deals/mlPortal");
+  const budget = new PortalBudget();
+  for (let i = 0; i < PORTAL_HOURLY_CAP; i += 1) budget.spend(1000 + i);
+  assert.equal(budget.left(2000), 0, "bateu o teto da hora");
+  assert.equal(budget.left(1000 + 3600 * 1000 + PORTAL_HOURLY_CAP), PORTAL_HOURLY_CAP, "uma hora depois o saldo volta");
+  const refused = new PortalBudget();
+  refused.pause(0);
+  assert.equal(refused.left(PORTAL_PAUSE_MS - 1), 0, "pausado logo depois da recusa");
+  assert.equal(refused.left(PORTAL_PAUSE_MS + 1), PORTAL_HOURLY_CAP, "volta depois de 3 h");
+});
+
+test("ML portal: sem saldo no meio da leitura, para e fica com o que já veio", async () => {
+  const { readPortal } = await import("../src/deals/mlPortal");
+  let calls = 0;
+  const offers = await readPortal(async () => {
+    calls += 1;
+    return calls === 1 ? { polycard_client_model: { polycards: [portalCard()] } } : null;
+  }, "", [0, 18, 36], async () => undefined);
+  assert.equal(offers.length, 1);
+  assert.equal(calls, 2);
 });
