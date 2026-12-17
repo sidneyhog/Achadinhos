@@ -947,24 +947,61 @@ test("ML portal: a mesma oferta sai com a etiqueta de cada empresa, nunca com a 
 });
 
 test("ML portal: lê várias páginas sem repetir e para na página vazia", async () => {
-  const { readPortal, portalOffsets } = await import("../src/deals/mlPortal");
-  assert.deepEqual(portalOffsets(0), [0, 18, 36]);
-  assert.deepEqual(portalOffsets(50).every(n => n % 18 === 0 && n <= 900), true);
+  const { readPortal } = await import("../src/deals/mlPortal");
   const bodies: any[] = [];
   let pauses = 0;
+  const cheia = (ids: string[]) => Array.from({ length: 18 }, (_, i) => portalCard({ id: ids[i] || `MLB9${i}` }));
   const pages: Record<number, any[]> = {
-    0: [portalCard(), portalCard({ id: "MLB2" })],
-    18: [portalCard({ id: "MLB2" }), portalCard({ id: "MLB3" })],
+    0: cheia(["MLB4189368533", "MLB2"]),
+    18: cheia(["MLB2", "MLB3"]),
     36: []
   };
-  const offers = await readPortal(async body => {
+  const { offers, ended } = await readPortal(async body => {
     bodies.push(body);
     return { polycard_client_model: { polycards: pages[body.offset as number] } };
   }, " fone ", [0, 18, 36, 54], async () => { pauses += 1; });
-  assert.deepEqual(offers.map(o => o.externalId), ["MLB4189368533", "MLB2", "MLB3"]);
+  assert.deepEqual(offers.slice(0, 3).map(o => o.externalId), ["MLB4189368533", "MLB2", "MLB92"]);
+  assert.ok(offers.some(o => o.externalId === "MLB3"));
+  assert.equal(ended, true, "página vazia é fim da fila");
   assert.equal(bodies.length, 3);
   assert.deepEqual(bodies[0], { search: "fone", sort: "relevance", filters: [], offset: 0 });
   assert.equal(pauses, 2, "espera entre uma página e outra, não antes da primeira");
+});
+
+test("ML portal: categoria vai no filtro, dá nome à oferta e página curta encerra a fila", async () => {
+  const { readPortal } = await import("../src/deals/mlPortal");
+  const bodies: any[] = [];
+  const { offers, ended } = await readPortal(async body => {
+    bodies.push(body);
+    return { polycard_client_model: { polycards: [portalCard()] } };
+  }, "", [0, 18], async () => undefined, "MLB1246");
+  assert.deepEqual(bodies, [{ search: "", sort: "relevance", filters: [{ id: "category", value: "MLB1246" }], offset: 0 }]);
+  assert.equal(offers[0].category, "Beleza e Cuidado Pessoal");
+  assert.equal(ended, true);
+});
+
+test("ML portal: rodízio alterna vitrine e categorias, desce fundo e volta ao começo", async () => {
+  const { portalNextRound, portalAdvance, PORTAL_CATEGORIES, PORTAL_SHOWCASE_MAX_OFFSET, PORTAL_CATEGORY_MAX_OFFSET } = await import("../src/deals/mlPortal");
+  assert.ok(PORTAL_CATEGORIES.length >= 20);
+  assert.ok(!PORTAL_CATEGORIES.includes("MLB1953"));
+  const state = { round: 0, offsets: {} as Record<string, number> };
+  const r0 = portalNextRound(state);
+  assert.deepEqual(r0, { category: "", offsets: [0, 18, 36] });
+  portalAdvance(state, r0.category, r0.offsets, false);
+  const r1 = portalNextRound(state);
+  assert.equal(r1.category, PORTAL_CATEGORIES[0]);
+  assert.deepEqual(r1.offsets, [0, 18, 36]);
+  portalAdvance(state, r1.category, r1.offsets, true);
+  assert.equal(state.offsets[PORTAL_CATEGORIES[0]], 0, "categoria acabou: volta ao começo");
+  assert.deepEqual(portalNextRound(state), { category: "", offsets: [54, 72, 90] }, "vitrine continua de onde parou");
+  portalAdvance(state, "", [54, 72, 90], false);
+  assert.equal(portalNextRound(state).category, PORTAL_CATEGORIES[1]);
+  const fundo = { round: 0, offsets: { "": PORTAL_SHOWCASE_MAX_OFFSET - 18 } as Record<string, number> };
+  const ultima = portalNextRound(fundo);
+  assert.deepEqual(ultima.offsets, [PORTAL_SHOWCASE_MAX_OFFSET - 18, PORTAL_SHOWCASE_MAX_OFFSET]);
+  portalAdvance(fundo, "", ultima.offsets, false);
+  assert.equal(fundo.offsets[""], 0, "passou do fundo da vitrine: volta ao começo");
+  assert.ok(PORTAL_SHOWCASE_MAX_OFFSET >= 1800 && PORTAL_CATEGORY_MAX_OFFSET >= 360);
 });
 
 test("ML portal: acervo junta rodadas e descarta o que passou de 3 horas", async () => {
@@ -992,10 +1029,11 @@ test("ML portal: teto de consultas por hora e pausa de 3 h depois de recusa do M
 test("ML portal: sem saldo no meio da leitura, para e fica com o que já veio", async () => {
   const { readPortal } = await import("../src/deals/mlPortal");
   let calls = 0;
-  const offers = await readPortal(async () => {
+  const { offers, ended } = await readPortal(async () => {
     calls += 1;
-    return calls === 1 ? { polycard_client_model: { polycards: [portalCard()] } } : null;
+    return calls === 1 ? { polycard_client_model: { polycards: Array.from({ length: 18 }, (_, i) => portalCard({ id: `MLB7${i}` })) } } : null;
   }, "", [0, 18, 36], async () => undefined);
-  assert.equal(offers.length, 1);
+  assert.equal(offers.length, 18);
   assert.equal(calls, 2);
+  assert.equal(ended, false, "falta de saldo não é fim da fila");
 });

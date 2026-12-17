@@ -1,6 +1,7 @@
 import axios from "axios";
 import { createHash } from "node:crypto";
 import { DealOffer } from "./types";
+import { ML_HIGHLIGHT_CATEGORIES } from "./mlOfficial";
 
 /**
  * Ofertas do Mercado Livre pela vitrine do portal de afiliados (/afiliados/hub), com o cookie da própria empresa.
@@ -19,10 +20,14 @@ const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 const TIMEOUT_MS = 20000;
 const PAGE_SIZE = 18;
-/** Páginas da vitrine por rodada sem palavra-chave (3 × 18 = 54 produtos); com palavra-chave, 1 página. */
+/** Páginas por rodada sem palavra-chave (3 × 18 = 54 produtos); com palavra-chave, 1 página. */
 export const PORTAL_PAGES = 3;
-/** A vitrine vai bem além disso; o rodízio volta ao começo aqui para não ficar só no fundo da lista. */
-export const PORTAL_MAX_OFFSET = 900;
+/** Até onde o rodízio desce na vitrine geral e em cada categoria antes de voltar ao começo (testado em 17/12/2026: a
+ * vitrine responde em 2.700; categorias pequenas acabam antes, e aí o rodízio volta ao começo delas). */
+export const PORTAL_SHOWCASE_MAX_OFFSET = 2700;
+export const PORTAL_CATEGORY_MAX_OFFSET = 540;
+/** Categorias de topo do portal ("Mais Categorias" volta vazia). */
+export const PORTAL_CATEGORIES = Object.keys(ML_HIGHLIGHT_CATEGORIES).filter(id => id !== "MLB1953");
 /** Nova leitura da vitrine a cada 10 min; o acervo guarda as rodadas por até 3 h (preço de vitrine muda rápido). */
 const CACHE_MS = 10 * 60 * 1000;
 export const PORTAL_POOL_MS = 3 * 3600 * 1000;
@@ -94,36 +99,59 @@ export const portalCardOffer = (card: any, category = ""): DealOffer | null => {
 
 export type PortalPost = (body: Record<string, unknown>) => Promise<any>;
 
-/** Próximos offsets do rodízio, sempre múltiplos de 18 e voltando a 0 depois de PORTAL_MAX_OFFSET. Exportada para teste. */
-export const portalOffsets = (cursor: number, pages = PORTAL_PAGES): number[] =>
-  Array.from({ length: pages }, (_, index) => ((cursor + index) * PAGE_SIZE) % (PORTAL_MAX_OFFSET + PAGE_SIZE));
+/** Onde o rodízio de uma empresa está: número da rodada e próxima posição de cada fila ("" = vitrine geral). */
+export type PortalRotation = { round: number; offsets: Record<string, number> };
+
+const maxOffsetOf = (category: string) => (category ? PORTAL_CATEGORY_MAX_OFFSET : PORTAL_SHOWCASE_MAX_OFFSET);
+
+/**
+ * Próxima rodada: alterna a vitrine geral com uma categoria por vez (vitrine, categoria 1, vitrine, categoria 2...),
+ * cada fila continuando de onde parou. Exportada para teste.
+ */
+export const portalNextRound = (state: PortalRotation, pages = PORTAL_PAGES): { category: string; offsets: number[] } => {
+  const category = state.round % 2 === 0 ? "" : PORTAL_CATEGORIES[Math.floor(state.round / 2) % PORTAL_CATEGORIES.length];
+  const start = state.offsets[category] || 0;
+  const offsets = Array.from({ length: pages }, (_, index) => start + index * PAGE_SIZE).filter(offset => offset <= maxOffsetOf(category));
+  return { category, offsets: offsets.length ? offsets : [0] };
+};
+
+/** Avança o rodízio: a fila segue de onde parou ou volta ao começo se acabou (página vazia ou curta). Exportada para teste. */
+export const portalAdvance = (state: PortalRotation, category: string, offsets: number[], ended: boolean) => {
+  state.round += 1;
+  const next = offsets[offsets.length - 1] + PAGE_SIZE;
+  state.offsets[category] = ended || next > maxOffsetOf(category) ? 0 : next;
+};
 
 /** Espera aleatória entre páginas (2 a 6 s), para não ter ritmo de máquina. */
 const humanPause = () => new Promise<void>(resolve => setTimeout(resolve, 2000 + Math.floor(Math.random() * 4000)));
 
-/** Lê algumas páginas da vitrine (ou da busca) e junta as ofertas sem repetir. Exportada para teste. */
+/** Lê algumas páginas da vitrine, de uma categoria ou da busca e junta as ofertas sem repetir. Exportada para teste. */
 export const readPortal = async (
   post: PortalPost,
   query: string,
   offsets: number[],
-  pause: () => Promise<void> = humanPause
-): Promise<DealOffer[]> => {
+  pause: () => Promise<void> = humanPause,
+  category = ""
+): Promise<{ offers: DealOffer[]; ended: boolean }> => {
   const seen = new Set<string>();
   const offers: DealOffer[] = [];
+  const label = category ? ML_HIGHLIGHT_CATEGORIES[category] || "" : "";
   for (const [index, offset] of offsets.entries()) {
     if (index > 0) await pause();
-    const data = await post({ search: query.trim(), sort: "relevance", filters: [], offset });
+    const data = await post({ search: query.trim(), sort: "relevance", filters: category ? [{ id: "category", value: category }] : [], offset });
+    if (data === null || data === undefined) break; // sem saldo na hora: não é fim da fila
     const cards = data?.polycard_client_model?.polycards;
-    if (!Array.isArray(cards) || !cards.length) break;
+    if (!Array.isArray(cards) || !cards.length) return { offers, ended: true };
     for (const card of cards) {
-      const offer = portalCardOffer(card);
+      const offer = portalCardOffer(card, label);
       if (offer && !seen.has(offer.externalId)) {
         seen.add(offer.externalId);
         offers.push(offer);
       }
     }
+    if (cards.length < PAGE_SIZE) return { offers, ended: true };
   }
-  return offers;
+  return { offers, ended: false };
 };
 
 /** Junta a rodada nova ao acervo (a mais nova vence) e tira o que passou de PORTAL_POOL_MS. Exportada para teste. */
@@ -165,7 +193,7 @@ export class PortalBudget {
 const pools = new Map<string, Map<string, { at: number; offer: DealOffer }>>();
 const csrfCache = new Map<string, { at: number; token: string }>();
 const offerCache = new Map<string, { at: number; offers: DealOffer[] }>();
-const cursors = new Map<string, number>();
+const rotations = new Map<string, PortalRotation>();
 const budgets = new Map<string, PortalBudget>();
 export const portalStatus = { last: "" };
 
@@ -223,8 +251,8 @@ const postFor = (cookie: string, budget: PortalBudget): PortalPost => async body
 };
 
 /**
- * Ofertas da vitrine com o cookie da empresa. Sem palavra-chave, anda pela vitrine em rodízio (3 páginas por
- * rodada); com palavra-chave, 1 página da busca do portal. Teto de PORTAL_HOURLY_CAP consultas por hora e pausa de
+ * Ofertas da vitrine com o cookie da empresa. Sem palavra-chave, anda em rodízio pela vitrine e pelas categorias (3
+ * páginas por rodada); com palavra-chave, 1 página da busca do portal. Teto de PORTAL_HOURLY_CAP consultas por hora e pausa de
  * 3 h depois de recusa: nesses casos devolve o acervo guardado. Sem cookie ou com erro, o chamador tenta outra fonte.
  */
 export const portalMlOffers = async (cookie: string, query: string): Promise<DealOffer[]> => {
@@ -249,13 +277,14 @@ export const portalMlOffers = async (cookie: string, query: string): Promise<Dea
       : `teto de ${PORTAL_HOURLY_CAP} consultas por hora atingido`;
     return query.trim() ? [] : stored();
   }
-  const cursor = cursors.get(owner) || 0;
-  const offsets = query.trim() ? [0] : portalOffsets(cursor);
+  const rotation = rotations.get(owner) || { round: 0, offsets: {} };
+  rotations.set(owner, rotation);
+  const round = query.trim() ? { category: "", offsets: [0] } : portalNextRound(rotation);
   try {
-    const fresh = await readPortal(postFor(clean, budget), query, offsets);
+    const { offers: fresh, ended } = await readPortal(postFor(clean, budget), query, round.offsets, humanPause, round.category);
     let offers = fresh;
     if (!query.trim()) {
-      cursors.set(owner, (cursor + PORTAL_PAGES) % Math.ceil((PORTAL_MAX_OFFSET + PAGE_SIZE) / PAGE_SIZE));
+      portalAdvance(rotation, round.category, round.offsets, ended);
       offers = mergePortalPool(pool, fresh, Date.now());
     }
     portalStatus.last = `${fresh.length} ofertas novas, acervo ${pool.size}`;
@@ -265,6 +294,8 @@ export const portalMlOffers = async (cookie: string, query: string): Promise<Dea
     }
     return offers;
   } catch (err) {
+    // Uma fila que deu erro não trava o rodízio: a próxima rodada vai para outra.
+    if (!query.trim()) rotation.round += 1;
     if (err instanceof PortalRefused) {
       budget.pause(Date.now());
       csrfCache.delete(owner);
