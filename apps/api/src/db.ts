@@ -156,6 +156,8 @@ export const migrate = async () => {
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS pagbank_sandbox BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS public_url TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS short_url TEXT NOT NULL DEFAULT '';
+    -- Empresa cujo WhatsApp conectado manda a cobrança da mensalidade aos clientes (padrão: a 1, do dono da plataforma).
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS billing_company_id INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS amazon_sources TEXT NOT NULL DEFAULT '';
     -- Conta do Mercado Livre conectada à plataforma (OAuth): o token do app deixou de ver preço em 16/12/2026.
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_refresh_enc TEXT NOT NULL DEFAULT '';

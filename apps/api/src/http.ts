@@ -714,6 +714,19 @@ app.post("/api/admin/companies/:id/cancel", auth, admin, async (req, res) => {
   res.json({ ok: true });
 });
 
+// Cobrança manual da mensalidade: o envio acontece no worker, onde o WhatsApp da empresa da plataforma está vivo.
+app.post("/api/admin/companies/:id/charge", auth, admin, async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const reply = await askWorker({ op: "billing-send", companyId: id }, 30);
+    if (!reply.ok) return res.status(400).json({ error: reply.error || "Não foi possível enviar a cobrança" });
+    await audit(id, (req as Request & { auth: AuthUser }).auth.id, "charge", "Cobrança enviada pelo WhatsApp (manual)", ipOf(req));
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get("/api/admin/whatsapp/:id", auth, admin, async (req, res) => {
   const row = await one<{ qr: string; status: string; name: string }>("SELECT qr, status, name FROM whatsapp_sessions WHERE id = $1", [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: "Conexão não encontrada" });

@@ -596,6 +596,8 @@ test("Mercado Livre: uma leitura do catálogo serve todas as empresas", async (t
   const cookies: string[] = [];
   t.mock.method(axios, "get", async (url: string, config: { headers?: Record<string, string> }) => {
     if (url.includes("api.mercadolibre.com")) throw Object.assign(new Error("forbidden"), { response: { status: 403 } });
+    // Portal de afiliados fora deste teste: sessão pedindo login, e a busca cai na página de ofertas.
+    if (url.includes("/afiliados/hub")) return { status: 302, headers: { location: "https://www.mercadolivre.com.br/jms/mlb/lgz/login" }, data: "" };
     pages += 1;
     cookies.push(String(config?.headers?.Cookie || ""));
     const ctx = { appProps: { pageProps: { data: { items: [{ card: card(`MLB${pages}`) }] } } } };
@@ -872,4 +874,194 @@ test("ML: lista de anúncios recusada por política usa o vencedor da ficha e pa
   const missing = async (path: string) => { throw Object.assign(new Error("404"), { response: { status: 404, data: {} } }); };
   await assert.rejects(priceOfProduct(missing, "MLB9", now));
   assert.equal(itemsEndpoint.blockedUntil, 0);
+});
+
+test("ML: login da conta manda PKCE S256 e o verifier volta do state", async () => {
+  const crypto = await import("node:crypto");
+  const { pkcePair, parseState } = await import("../src/deals/mlUserAuth");
+  const { verifier, challenge } = pkcePair();
+  assert.match(verifier, /^[A-Za-z0-9_-]{43,128}$/);
+  assert.equal(challenge, crypto.createHash("sha256").update(verifier).digest("base64url"));
+  assert.notEqual(pkcePair().verifier, verifier);
+  assert.deepEqual(parseState(JSON.stringify({ owner: 7, verifier })), { ownerId: 7, verifier });
+  assert.deepEqual(parseState("7"), { ownerId: 7, verifier: "" });
+});
+
+const portalCard = (over: Record<string, unknown> = {}) => ({
+  metadata: {
+    id: "MLB4189368533",
+    product_id: "MLB54514525",
+    url: "www.mercadolivre.com.br/balanca-digital/p/MLB54514525",
+    url_params: "?pdp_filters=item_id:MLB4189368533&extra_comm=true&brand_comm=false&matt_word=OUTRO&ref=XYZ",
+    ...over
+  },
+  pictures: { pictures: [{ id: "603981-MLA115262802698_082026" }] },
+  components: [
+    { type: "title", title: { text: "Balança  Digital Bioimpedância" } },
+    { type: "price", price: { previous_price: { value: 84.9, currency: "BRL" }, current_price: { value: 25.19, currency: "BRL" }, discount_label: { text: "70% OFF no Pix" } } }
+  ]
+});
+
+test("ML portal: cartão da vitrine vira oferta com preço, desconto, foto e URL sem afiliado de ninguém", async () => {
+  const { portalCardOffer } = await import("../src/deals/mlPortal");
+  const offer = portalCardOffer(portalCard())!;
+  assert.equal(offer.externalId, "MLB4189368533");
+  assert.equal(offer.title, "Balança Digital Bioimpedância");
+  assert.equal(offer.priceCents, 2519);
+  assert.equal(offer.originalPriceCents, 8490);
+  assert.equal(offer.discountPercent, 70);
+  assert.equal(offer.pix, true);
+  assert.equal(offer.imageUrl, "https://http2.mlstatic.com/D_NQ_NP_603981-MLA115262802698_082026-O.webp");
+  assert.equal(offer.url, "https://www.mercadolivre.com.br/balanca-digital/p/MLB54514525?pdp_filters=item_id%3AMLB4189368533");
+  assert.doesNotMatch(offer.url, /matt_|ref=|extra_comm|brand_comm/);
+});
+
+test("ML portal: sem preço antigo, preço antigo menor, outra moeda ou fora do ML não vira oferta", async () => {
+  const { portalCardOffer } = await import("../src/deals/mlPortal");
+  const semAntigo = portalCard();
+  (semAntigo.components[1] as any).price.previous_price = undefined;
+  assert.equal(portalCardOffer(semAntigo), null);
+  const antigoMenor = portalCard();
+  (antigoMenor.components[1] as any).price.previous_price.value = 20;
+  assert.equal(portalCardOffer(antigoMenor), null);
+  const dolar = portalCard();
+  (dolar.components[1] as any).price.current_price.currency = "USD";
+  assert.equal(portalCardOffer(dolar), null);
+  assert.equal(portalCardOffer(portalCard({ url: "https://golpe.com/p/MLB1" })), null);
+});
+
+test("ML portal: a mesma oferta sai com a etiqueta de cada empresa, nunca com a de outra", async () => {
+  const { portalCardOffer } = await import("../src/deals/mlPortal");
+  const { applyMlTracking } = await import("../src/deals/mlAffiliate");
+  const offer = portalCardOffer(portalCard())!;
+  const empresaA = { params: [["matt_word", "EMPRESA_A"], ["matt_tool", "111"], ["forceInApp", "true"]] as Array<[string, string]>, code: "" };
+  const empresaB = { params: [["matt_word", "EMPRESA_B"], ["matt_tool", "222"], ["forceInApp", "true"]] as Array<[string, string]>, code: "" };
+  const linkA = new URL(applyMlTracking(offer.url, empresaA));
+  const linkB = new URL(applyMlTracking(offer.url, empresaB));
+  assert.equal(linkA.searchParams.get("matt_word"), "EMPRESA_A");
+  assert.equal(linkA.searchParams.get("matt_tool"), "111");
+  assert.equal(linkB.searchParams.get("matt_word"), "EMPRESA_B");
+  assert.equal(linkB.searchParams.get("matt_tool"), "222");
+  assert.doesNotMatch(linkA.toString(), /EMPRESA_B|OUTRO|ref=/);
+  assert.doesNotMatch(linkB.toString(), /EMPRESA_A|OUTRO|ref=/);
+});
+
+test("ML portal: lê várias páginas sem repetir e para na página vazia", async () => {
+  const { readPortal } = await import("../src/deals/mlPortal");
+  const bodies: any[] = [];
+  let pauses = 0;
+  const cheia = (ids: string[]) => Array.from({ length: 18 }, (_, i) => portalCard({ id: ids[i] || `MLB9${i}` }));
+  const pages: Record<number, any[]> = {
+    0: cheia(["MLB4189368533", "MLB2"]),
+    18: cheia(["MLB2", "MLB3"]),
+    36: []
+  };
+  const { offers, ended } = await readPortal(async body => {
+    bodies.push(body);
+    return { polycard_client_model: { polycards: pages[body.offset as number] } };
+  }, " fone ", [0, 18, 36, 54], async () => { pauses += 1; });
+  assert.deepEqual(offers.slice(0, 3).map(o => o.externalId), ["MLB4189368533", "MLB2", "MLB92"]);
+  assert.ok(offers.some(o => o.externalId === "MLB3"));
+  assert.equal(ended, true, "página vazia é fim da fila");
+  assert.equal(bodies.length, 3);
+  assert.deepEqual(bodies[0], { search: "fone", sort: "relevance", filters: [], offset: 0 });
+  assert.equal(pauses, 2, "espera entre uma página e outra, não antes da primeira");
+});
+
+test("ML portal: categoria vai no filtro, dá nome à oferta e página curta encerra a fila", async () => {
+  const { readPortal } = await import("../src/deals/mlPortal");
+  const bodies: any[] = [];
+  const { offers, ended } = await readPortal(async body => {
+    bodies.push(body);
+    return { polycard_client_model: { polycards: [portalCard()] } };
+  }, "", [0, 18], async () => undefined, "MLB1246");
+  assert.deepEqual(bodies, [{ search: "", sort: "relevance", filters: [{ id: "category", value: "MLB1246" }], offset: 0 }]);
+  assert.equal(offers[0].category, "Beleza e Cuidado Pessoal");
+  assert.equal(ended, true);
+});
+
+test("ML portal: rodízio alterna vitrine e categorias, desce fundo e volta ao começo", async () => {
+  const { portalNextRound, portalAdvance, PORTAL_CATEGORIES, PORTAL_SHOWCASE_MAX_OFFSET, PORTAL_CATEGORY_MAX_OFFSET } = await import("../src/deals/mlPortal");
+  assert.ok(PORTAL_CATEGORIES.length >= 20);
+  assert.ok(!PORTAL_CATEGORIES.includes("MLB1953"));
+  const state = { round: 0, offsets: {} as Record<string, number> };
+  const r0 = portalNextRound(state);
+  assert.deepEqual(r0, { category: "", offsets: [0, 18, 36] });
+  portalAdvance(state, r0.category, r0.offsets, false);
+  const r1 = portalNextRound(state);
+  assert.equal(r1.category, PORTAL_CATEGORIES[0]);
+  assert.deepEqual(r1.offsets, [0, 18, 36]);
+  portalAdvance(state, r1.category, r1.offsets, true);
+  assert.equal(state.offsets[PORTAL_CATEGORIES[0]], 0, "categoria acabou: volta ao começo");
+  assert.deepEqual(portalNextRound(state), { category: "", offsets: [54, 72, 90] }, "vitrine continua de onde parou");
+  portalAdvance(state, "", [54, 72, 90], false);
+  assert.equal(portalNextRound(state).category, PORTAL_CATEGORIES[1]);
+  const fundo = { round: 0, offsets: { "": PORTAL_SHOWCASE_MAX_OFFSET - 18 } as Record<string, number> };
+  const ultima = portalNextRound(fundo);
+  assert.deepEqual(ultima.offsets, [PORTAL_SHOWCASE_MAX_OFFSET - 18, PORTAL_SHOWCASE_MAX_OFFSET]);
+  portalAdvance(fundo, "", ultima.offsets, false);
+  assert.equal(fundo.offsets[""], 0, "passou do fundo da vitrine: volta ao começo");
+  assert.ok(PORTAL_SHOWCASE_MAX_OFFSET >= 1800 && PORTAL_CATEGORY_MAX_OFFSET >= 360);
+});
+
+test("ML portal: acervo junta rodadas e descarta o que passou de 3 horas", async () => {
+  const { mergePortalPool, portalCardOffer, PORTAL_POOL_MS } = await import("../src/deals/mlPortal");
+  const pool = new Map();
+  const a = portalCardOffer(portalCard())!;
+  const b = portalCardOffer(portalCard({ id: "MLB2" }))!;
+  assert.equal(mergePortalPool(pool, [a], 0).length, 1);
+  assert.equal(mergePortalPool(pool, [b], 1000).length, 2);
+  assert.deepEqual(mergePortalPool(pool, [], PORTAL_POOL_MS + 500).map(o => o.externalId), ["MLB2"]);
+});
+
+test("ML portal: teto de consultas por hora e pausa de 3 h depois de recusa do ML", async () => {
+  const { PortalBudget, PORTAL_HOURLY_CAP, PORTAL_PAUSE_MS } = await import("../src/deals/mlPortal");
+  const budget = new PortalBudget();
+  for (let i = 0; i < PORTAL_HOURLY_CAP; i += 1) budget.spend(1000 + i);
+  assert.equal(budget.left(2000), 0, "bateu o teto da hora");
+  assert.equal(budget.left(1000 + 3600 * 1000 + PORTAL_HOURLY_CAP), PORTAL_HOURLY_CAP, "uma hora depois o saldo volta");
+  const refused = new PortalBudget();
+  refused.pause(0);
+  assert.equal(refused.left(PORTAL_PAUSE_MS - 1), 0, "pausado logo depois da recusa");
+  assert.equal(refused.left(PORTAL_PAUSE_MS + 1), PORTAL_HOURLY_CAP, "volta depois de 3 h");
+});
+
+test("ML portal: sem saldo no meio da leitura, para e fica com o que já veio", async () => {
+  const { readPortal } = await import("../src/deals/mlPortal");
+  let calls = 0;
+  const { offers, ended } = await readPortal(async () => {
+    calls += 1;
+    return calls === 1 ? { polycard_client_model: { polycards: Array.from({ length: 18 }, (_, i) => portalCard({ id: `MLB7${i}` })) } } : null;
+  }, "", [0, 18, 36], async () => undefined);
+  assert.equal(offers.length, 18);
+  assert.equal(calls, 2);
+  assert.equal(ended, false, "falta de saldo não é fim da fila");
+});
+
+test("Cobrança: número do dono vira contato do WhatsApp e só manda em horário comercial", async () => {
+  const { billingJid, billingHourOk } = await import("../src/reminders");
+  assert.equal(billingJid("(19) 99712-3456"), "5519997123456@s.whatsapp.net");
+  assert.equal(billingJid("+55 19 99712-3456"), "5519997123456@s.whatsapp.net");
+  assert.equal(billingJid("1932345678"), "551932345678@s.whatsapp.net");
+  assert.equal(billingJid("123"), "");
+  assert.equal(billingJid(""), "");
+  assert.equal(billingHourOk(new Date("2026-12-17T13:00:00Z")), true, "10h em Brasília");
+  assert.equal(billingHourOk(new Date("2026-12-17T23:30:00Z")), false, "20h30 em Brasília");
+  assert.equal(billingHourOk(new Date("2026-12-18T09:36:00Z")), false, "6h36 em Brasília");
+});
+
+test("Cobrança: mensagem leve com o resultado do robô, valor e link de pagamento", async () => {
+  const { billingMessage } = await import("../src/reminders");
+  const ends = new Date("2026-12-18T09:36:33Z");
+  const amanha = billingMessage({ owner: "Robson Ribeiro", days: 1, ends, posts: 1234, priceCents: 3990, link: "https://nubank.com.br/cobrar/x" });
+  assert.match(amanha, /^Fala, Robson!/);
+  assert.match(amanha, /vence \*amanhã\* \(18\/12\)/);
+  assert.match(amanha, /1\.234 ofertas/);
+  assert.match(amanha, /R\$\s?39,90/);
+  assert.match(amanha, /👉 https:\/\/nubank\.com\.br\/cobrar\/x/);
+  assert.match(amanha, /Se já pagou, desconsidera/);
+  const venceu = billingMessage({ owner: "", days: 0, ends, posts: 0, priceCents: 0, link: "https://site/assinatura" });
+  assert.match(venceu, /mensalidade venceu \(18\/12\)/);
+  assert.doesNotMatch(venceu, /R\$/);
+  assert.match(venceu, /prontinho/);
 });

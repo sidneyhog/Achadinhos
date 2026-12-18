@@ -6,7 +6,7 @@
 # - Banco Postgres e Redis próprios, só na rede interna do stack (sem acesso de fora).
 # - Login inicial: admin@admin.com / admin123  →  TROQUE em Perfil logo no primeiro acesso.
 #
-# Opcionais (Environment variables): DOMINIO, ADMIN_EMAIL, ADMIN_PASSWORD, REDE_VPS, CERT_RESOLVER,
+# Opcionais (Environment variables): DOMINIO, DOMINIO_ANTIGO, ADMIN_EMAIL, ADMIN_PASSWORD, REDE_VPS, CERT_RESOLVER,
 # ENTRYPOINT_HTTPS, IMAGEM_API, IMAGEM_WEB, EFI_* — os padrões abaixo já são os desta VPS.
 
 version: "3.8"
@@ -138,7 +138,8 @@ services:
       labels:
         - traefik.enable=true
         - traefik.docker.network=${REDE_VPS:-DevTabeliao}
-        - traefik.http.routers.achadinhos.rule=Host(`${DOMINIO:-achadinhos.nexiabr.site}`)
+        # Domínio novo e o antigo ao mesmo tempo: os links de ofertas já postados nos grupos usam o antigo.
+        - traefik.http.routers.achadinhos.rule=Host(`${DOMINIO:-achadinhos.nexiabr.online}`) || Host(`${DOMINIO_ANTIGO:-achadinhos.nexiabr.site}`)
         - traefik.http.routers.achadinhos.entrypoints=${ENTRYPOINT_HTTPS:-websecure}
         - traefik.http.routers.achadinhos.tls=true
         - traefik.http.routers.achadinhos.tls.certresolver=${CERT_RESOLVER:-letsencryptresolver}

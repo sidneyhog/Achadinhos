@@ -1,5 +1,5 @@
 import { audit, migrate, q } from "./db";
-import { remindDue, remindLapsed } from "./reminders";
+import { remindDue, remindLapsed, sendBillingNow } from "./reminders";
 import { forgetStatusAudience, runDueDeals, statusTest } from "./engine/runDeals";
 import { refreshAmazonSources } from "./engine/amazonSources";
 import { tickAudience } from "./engine/audience";
@@ -144,6 +144,9 @@ if (redis) {
           await q("UPDATE whatsapp_sessions SET status = 'opening' WHERE id = $1", [row.id]);
           await startSession(row);
           return reply({ ok: true });
+        }
+        if (job.op === "billing-send") {
+          return reply(await sendBillingNow(Number(job.companyId)));
         }
         if (job.op === "status-test") {
           const result = await statusTest(Number(job.companyId), Number(job.sessionId), String((job as { phone?: string }).phone || ""));
