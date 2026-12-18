@@ -1,8 +1,10 @@
 import { audit, q } from "./db";
 import { sendMail, smtpReady } from "./mail";
+import { notifyOwner } from "./notify";
 import { loadPlatform } from "./platform";
 import { getLive } from "./zapo/session";
 
+const brDate = (date: Date) => date.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
 const dayLabel = (days: number) => days <= 0 ? "hoje" : days === 1 ? "amanhã" : `em ${days} dias`;
 
 /** Dias antes do vencimento em que a cobrança também vai pelo WhatsApp (0 = no dia em que venceu). */
@@ -124,7 +126,8 @@ export const remindDue = async () => {
   const platform = await loadPlatform();
   const wanted = new Set(String(platform.warn_days || "7,3,1").split(",").map((item) => Number(item.trim())).filter((item) => Number.isFinite(item)));
   wanted.add(0);
-  const rows = await q<DueRow>(`${DUE_SQL} AND c.status = 'active' AND s.status IN ('trialing', 'active')`);
+  // Quem cancelou não recebe lembrete nem cobrança: o plano só vale até o fim do período.
+  const rows = await q<DueRow>(`${DUE_SQL} AND c.status = 'active' AND s.status IN ('trialing', 'active') AND s.canceled_at IS NULL`);
   const mailOn = await smtpReady();
   const senderCompany = Number(platform.billing_company_id) || 1;
   for (const row of rows) {
@@ -158,5 +161,32 @@ export const remindDue = async () => {
     } catch (err) {
       await q("UPDATE notices SET status = 'failed', detail = $2 WHERE id = $1", [inserted[0].id, String((err as Error).message || err).slice(0, 180)]);
     }
+  }
+};
+
+/**
+ * Aviso depois do vencimento: o robô já parou (runDeals não publica com o período vencido), e sem este aviso
+ * o cliente só descobria olhando o grupo. Um aviso por vencimento, nos primeiros 30 dias.
+ */
+export const remindLapsed = async () => {
+  const rows = await q<{ id: number; name: string; status: string; ends_at: string }>(
+    `SELECT c.id, c.name, s.status, coalesce(s.current_period_end, s.trial_ends_at) AS ends_at
+     FROM subscriptions s
+     JOIN companies c ON c.id = s.company_id
+     WHERE c.status = 'active' AND NOT c.courtesy AND s.canceled_at IS NULL
+       AND (
+         (s.status = 'active' AND s.current_period_end IS NOT NULL AND s.current_period_end < now())
+         OR (s.status IN ('trialing', 'past_due') AND s.current_period_end IS NULL AND s.trial_ends_at IS NOT NULL AND s.trial_ends_at < now())
+       )
+       AND coalesce(s.current_period_end, s.trial_ends_at) > now() - interval '30 days'`
+  );
+  for (const row of rows) {
+    const ends = new Date(row.ends_at);
+    const trial = row.status !== "active";
+    const title = trial ? "O teste grátis acabou e o robô está pausado" : "A assinatura venceu e o robô está pausado";
+    const body = trial
+      ? `O teste grátis de ${row.name} acabou em ${brDate(ends)} e o robô parou de publicar. Escolha um plano em Minha assinatura para ele voltar.`
+      : `A assinatura de ${row.name} venceu em ${brDate(ends)} e o robô parou de publicar. Pague em Minha assinatura para ele voltar.`;
+    await notifyOwner(row.id, `lapsed:${ends.toISOString().slice(0, 10)}`, title, body);
   }
 };

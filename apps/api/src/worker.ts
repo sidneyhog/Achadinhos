@@ -1,5 +1,5 @@
 import { audit, migrate, q } from "./db";
-import { remindDue, sendBillingNow } from "./reminders";
+import { remindDue, remindLapsed, sendBillingNow } from "./reminders";
 import { forgetStatusAudience, runDueDeals, statusTest } from "./engine/runDeals";
 import { refreshAmazonSources } from "./engine/amazonSources";
 import { tickAudience } from "./engine/audience";
@@ -233,14 +233,15 @@ setInterval(() => {
   checkLiveConnections().catch(err => console.error("[worker] checagem da conexão", err));
 }, 30_000);
 
+// runDeals marca o teste vencido como past_due; sem incluir past_due aqui, essa empresa nunca era suspensa.
 const suspendExpired = async () => {
   const rows = await q<{ id: number; name: string }>(
     `UPDATE companies c SET status = 'suspended', updated_at = now()
      FROM subscriptions s
      CROSS JOIN platform_settings ps
      WHERE s.company_id = c.id AND ps.id = 1
-       AND c.status = 'active' AND s.status = 'trialing' AND NOT c.courtesy
-       AND s.trial_ends_at IS NOT NULL
+       AND c.status = 'active' AND s.status IN ('trialing', 'past_due') AND NOT c.courtesy
+       AND s.trial_ends_at IS NOT NULL AND s.current_period_end IS NULL
        AND s.trial_ends_at + (ps.block_after_days || ' days')::interval < now()
        AND NOT EXISTS (SELECT 1 FROM invoices i WHERE i.company_id = c.id AND i.status = 'paid')
      RETURNING c.id, c.name`
@@ -257,6 +258,7 @@ const tick = async () => {
   try {
     await suspendExpired();
     await remindDue();
+    await remindLapsed();
     // Fontes da Amazon (canais do Telegram): a cada 10 minutos, sem segurar o tick.
     void withLock("amazon-sources", 600, () => refreshAmazonSources())
       .then(saved => {
