@@ -4,6 +4,7 @@ import { api } from "./api";
 import type { Session } from "./App";
 import { Mark } from "./Mark";
 import { AdminPartners } from "./AdminPartners";
+import { AdminAsaas } from "./AdminAsaas";
 import { AdminMercadoLivre } from "./AdminMercadoLivre";
 import { AdminPagbank } from "./AdminPagbank";
 import { ADMIN_PATH, go, usePath } from "./route";
@@ -804,6 +805,8 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
               {!(board.testimonials || []).length ? <Empty title="Nenhum depoimento" text="Publique um autor e um texto para a seção aparecer na página inicial." /> : null}
             </article>
           ) : null}
+
+          {board && view === "efi" ? <AdminAsaas run={run} tell={tell} /> : null}
 
           {board && view === "efi" ? <AdminMercadoLivre tell={tell} /> : null}
 

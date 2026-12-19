@@ -11,6 +11,7 @@ import { createBoleto, createCard, createPix, efiConfigured, testEfiConnection }
 import { mlAuthorizeUrl, mlDisconnect, mlFinishLogin, mlRedirectUri, mlUserStatus } from "./deals/mlUserAuth";
 import { isNubankLink, isPixCode, payLinksOf } from "./payLinks";
 import { createPagbankPix, getPagbankOrder, loadPagbank, pagbankError, testPagbank } from "./pagbank";
+import { asaasCustomer, asaasError, asaasWebhookAllowed, createAsaasPayment, ensureAsaasWebhookToken, getAsaasPayment, loadAsaas, testAsaas } from "./asaas";
 import { loadEfiRuntime, loadPlatform } from "./platform";
 import { stopSession } from "./zapo/session";
 import { askWorker } from "./zapo/bridge";
@@ -756,7 +757,7 @@ app.put("/api/admin/platform", auth, admin, async (req, res) => {
     return res.json({ ok: true, amazonSources: list });
   }
   const pagbankToken = String(req.body?.pagbankToken || "").trim();
-  const paymentProvider = req.body?.paymentProvider == null ? current.payment_provider : (["pagbank", "efi"].includes(String(req.body.paymentProvider)) ? String(req.body.paymentProvider) : "");
+  const paymentProvider = req.body?.paymentProvider == null ? current.payment_provider : (["pagbank", "efi", "asaas"].includes(String(req.body.paymentProvider)) ? String(req.body.paymentProvider) : "");
   const publicUrl = req.body?.publicUrl == null ? current.public_url : String(req.body.publicUrl).trim().replace(/\/+$/, "");
   if (publicUrl && !/^https:\/\/[^\s/]+$/i.test(publicUrl)) return res.status(400).json({ error: "O endereço do site precisa ser https://dominio, sem barra no fim" });
   await q(
@@ -770,6 +771,53 @@ app.put("/api/admin/platform", auth, admin, async (req, res) => {
   );
   await audit(null, (req as Request & { auth: AuthUser }).auth.id, "platform", "Configuração da plataforma atualizada", ipOf(req));
   res.json({ ok: true });
+});
+
+/** Asaas: situação, chave (cifrada), ambiente e se é a cobrança ativa. O token do webhook só aparece aqui (super admin). */
+app.get("/api/admin/asaas", auth, admin, async (req, res, next) => {
+  try {
+    const cfg = await loadAsaas();
+    const platform = await loadPlatform();
+    const origin = publicOrigin(req, platform.public_url);
+    res.json({
+      keySet: Boolean(cfg.key),
+      sandbox: cfg.sandbox,
+      active: cfg.active,
+      webhookUrl: origin ? `${origin}/api/billing/asaas/webhook` : "",
+      webhookToken: cfg.key ? await ensureAsaasWebhookToken() : ""
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put("/api/admin/asaas", auth, admin, async (req, res, next) => {
+  try {
+    const key = String(req.body?.key || "").trim();
+    if (key && !/^\$?aact_/.test(key)) return res.status(400).json({ error: "Isso não parece uma chave do Asaas (começa com $aact_)." });
+    const current = await loadAsaas();
+    const sandbox = req.body?.sandbox == null ? current.sandbox : Boolean(req.body.sandbox);
+    if (key) await q("UPDATE platform_settings SET asaas_key_enc = $1 WHERE id = 1", [encrypt(key)]);
+    await q("UPDATE platform_settings SET asaas_sandbox = $1 WHERE id = 1", [sandbox]);
+    if (req.body?.active != null) {
+      if (req.body.active && !key && !current.key) return res.status(400).json({ error: "Cole a chave da API antes de ativar o Asaas." });
+      const now = await loadPlatform();
+      await q("UPDATE platform_settings SET payment_provider = $1 WHERE id = 1", [req.body.active ? "asaas" : (now.payment_provider === "asaas" ? "" : now.payment_provider)]);
+    }
+    await ensureAsaasWebhookToken();
+    await audit(null, (req as Request & { auth: AuthUser }).auth.id, "platform", "Configuração do Asaas atualizada", ipOf(req));
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/admin/asaas/test", auth, admin, async (_req, res) => {
+  try {
+    res.json(await testAsaas());
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
 });
 
 /** Conta do Mercado Livre da plataforma (OAuth): status, conectar, desconectar. Só super admin. */
@@ -2256,7 +2304,7 @@ const publicOrigin = (req: Request, saved: string) => {
 
 /** O que a tela do cliente precisa de uma cobrança. */
 const invoiceView = (row: { id: number; amount_cents: number; cycle: string; status: string; provider: string; payload: unknown; expires_at: string | null; paid_at: string | null; created_at?: string }) => {
-  const payload = (row.payload || {}) as { qrText?: string; qrImage?: string; qrcode?: string };
+  const payload = (row.payload || {}) as { qrText?: string; qrImage?: string; qrcode?: string; invoiceUrl?: string };
   return {
     id: row.id,
     amountCents: row.amount_cents,
@@ -2265,6 +2313,7 @@ const invoiceView = (row: { id: number; amount_cents: number; cycle: string; sta
     provider: row.provider,
     qrText: payload.qrText || payload.qrcode || "",
     qrImage: payload.qrImage || "",
+    invoiceUrl: payload.invoiceUrl || "",
     expiresAt: row.expires_at,
     paidAt: row.paid_at,
     createdAt: row.created_at || null
@@ -2294,11 +2343,33 @@ const refreshPagbankInvoice = async (inv: { id: number; company_id: number; exte
   return "pending";
 };
 
+/** Consulta a cobrança no Asaas e, se paga com o valor certo, libera a assinatura. */
+const refreshAsaasInvoice = async (inv: { id: number; company_id: number; external_id: string | null; amount_cents: number; status: string; expires_at: string | null }) => {
+  if (inv.status !== "pending" || !inv.external_id) return inv.status;
+  const payment = await getAsaasPayment(inv.external_id);
+  await q("UPDATE invoices SET checked_at = now() WHERE id = $1", [inv.id]);
+  if (payment.paid) {
+    if (payment.paidCents !== Number(inv.amount_cents)) {
+      await q("INSERT INTO payment_events (company_id, invoice_id, kind, payload) VALUES ($1,$2,'amount_mismatch',$3::jsonb)", [inv.company_id, inv.id, JSON.stringify({ provider: "asaas", payment: inv.external_id, paidCents: payment.paidCents })]);
+      await audit(inv.company_id, null, "payment", `Asaas: valor ${payment.paidCents} diferente da fatura ${inv.id}`);
+      return "mismatch";
+    }
+    await settleInvoice(inv.id, { provider: "asaas", payment: inv.external_id, status: payment.status, paidCents: payment.paidCents });
+    return "paid";
+  }
+  if (inv.expires_at && new Date(inv.expires_at).getTime() < Date.now() - 60_000) {
+    await q("UPDATE invoices SET status = 'expired' WHERE id = $1 AND status = 'pending'", [inv.id]);
+    return "expired";
+  }
+  return "pending";
+};
+
 app.get("/api/billing", auth, async (req, res, next) => {
   try {
     const companyId = companyIdOf(req);
     const pag = await loadPagbank();
-    const provider = pag.active && pag.token ? "pagbank" : (await efiConfigured()) ? "efi" : null;
+    const asaas = await loadAsaas();
+    const provider = asaas.active ? "asaas" : pag.active && pag.token ? "pagbank" : (await efiConfigured()) ? "efi" : null;
     const sub = await one<{ status: string; cycle: string | null; trial_ends_at: string | null; current_period_end: string | null; company_status: string; courtesy: boolean; tax_id: string; plan_name: string; plan_slug: string; monthly_cents: number; quarterly_cents: number | null; semiannual_cents: number | null; yearly_cents: number }>(
       `SELECT s.status, s.cycle, s.trial_ends_at, s.current_period_end, c.status AS company_status, c.courtesy, c.tax_id, p.name AS plan_name, p.slug AS plan_slug,
               p.monthly_cents, p.quarterly_cents, p.semiannual_cents, p.yearly_cents
@@ -2310,19 +2381,19 @@ app.get("/api/billing", auth, async (req, res, next) => {
       "SELECT slug, name, max_groups, max_connections, monthly_cents, quarterly_cents, semiannual_cents, yearly_cents, pay_links FROM plans WHERE active = true ORDER BY sort_order, monthly_cents"
     );
     const open = await one<Parameters<typeof invoiceView>[0]>(
-      `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND status = 'pending' AND provider = 'pagbank' AND expires_at > now() ORDER BY id DESC LIMIT 1`,
-      [companyId]
+      `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND status = 'pending' AND provider = $2 AND expires_at > now() ORDER BY id DESC LIMIT 1`,
+      [companyId, asaas.active ? "asaas" : "pagbank"]
     );
     const history = await q<Parameters<typeof invoiceView>[0]>(
       `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND status = 'paid' ORDER BY paid_at DESC LIMIT 12`,
       [companyId]
     );
     // Pagamento por link do PagBank aguardando o super admin confirmar.
-    const awaiting = await one<Parameters<typeof invoiceView>[0]>(
+    const awaiting = asaas.active ? null : await one<Parameters<typeof invoiceView>[0]>(
       `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND status = 'pending' AND provider = 'link' AND expires_at > now() ORDER BY id DESC LIMIT 1`,
       [companyId]
     );
-    const anyLink = plans.some(plan => Object.keys(plan.pay_links || {}).length > 0);
+    const anyLink = !asaas.active && plans.some(plan => Object.keys(plan.pay_links || {}).length > 0);
     const digits = String(sub.tax_id || "");
     res.json({
       provider: provider || (anyLink ? "link" : null),
@@ -2339,7 +2410,7 @@ app.get("/api/billing", auth, async (req, res, next) => {
         maxConnections: plan.max_connections,
         prices: { monthly: plan.monthly_cents, quarterly: plan.quarterly_cents, semiannual: plan.semiannual_cents, yearly: plan.yearly_cents },
         // "pix" = copia e cola mostrado aqui; "page" = página do PagBank. O conteúdo só sai no checkout.
-        links: Object.fromEntries(Object.entries(plan.pay_links || {}).map(([cycle, link]) => [cycle, isPixCode(String(link)) ? "pix" : isNubankLink(String(link)) ? "nubank" : "page"]))
+        links: asaas.active ? {} : Object.fromEntries(Object.entries(plan.pay_links || {}).map(([cycle, link]) => [cycle, isPixCode(String(link)) ? "pix" : isNubankLink(String(link)) ? "nubank" : "page"]))
       })),
       subscription: { status: sub.status, cycle: sub.cycle, trialEndsAt: sub.trial_ends_at, currentPeriodEnd: sub.current_period_end, companyStatus: sub.company_status, courtesy: Boolean(sub.courtesy) },
       taxIdHint: digits ? `${"•".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}` : "",
@@ -2362,11 +2433,12 @@ app.get("/api/billing/invoices/:id", auth, async (req, res, next) => {
     // A tela pergunta a cada poucos segundos; o PagBank só é consultado de 8 em 8 s (ou na hora, no "Já paguei").
     const force = req.query.check === "1";
     const stale = !inv.checked_at || Date.now() - new Date(inv.checked_at).getTime() > 8000;
-    if (inv.provider === "pagbank" && inv.status === "pending" && (force || stale)) {
+    if ((inv.provider === "pagbank" || inv.provider === "asaas") && inv.status === "pending" && (force || stale)) {
       try {
-        await refreshPagbankInvoice(inv);
+        if (inv.provider === "asaas") await refreshAsaasInvoice(inv);
+        else await refreshPagbankInvoice(inv);
       } catch (err) {
-        if (force) return res.status(502).json({ error: pagbankError(err) });
+        if (force) return res.status(502).json({ error: inv.provider === "asaas" ? asaasError(err) : pagbankError(err) });
       }
       inv = (await one<typeof inv>(`SELECT ${INVOICE_COLUMNS} FROM invoices WHERE id = $1`, [inv.id]))!;
     }
@@ -2381,6 +2453,64 @@ app.post("/api/billing/checkout", auth, async (req, res, next) => {
   try {
     const companyId = companyIdOf(req);
     const user = (req as Request & { auth: AuthUser & { name?: string; email?: string } }).auth;
+    const asaas = await loadAsaas();
+    if (asaas.active) {
+      const cycle = CYCLE_DAYS[String(req.body?.cycle)] ? String(req.body.cycle) : "monthly";
+      const sub = await loadCheckoutSub(companyId, req.body?.planSlug);
+      if (!sub) return res.status(req.body?.planSlug ? 400 : 404).json({ error: req.body?.planSlug ? "Plano não encontrado" : "Sem assinatura" });
+      const price = cyclePrice(sub, cycle);
+      if (price == null) return res.status(400).json({ error: "Esse ciclo não tem preço neste plano" });
+      let quote;
+      try {
+        quote = await priceWithCoupon(sub, price, req.body?.coupon);
+      } catch (err) {
+        return res.status(400).json({ error: (err as Error).message });
+      }
+      if (quote.amount < 500) return res.status(400).json({ error: "O valor mínimo de cobrança no Asaas é R$ 5,00" });
+      const taxId = String(req.body?.taxId || "").replace(/\D/g, "") || String(sub.tax_id || "");
+      if (taxId.length !== 11 && taxId.length !== 14) return res.status(400).json({ error: "Informe o CPF ou CNPJ de quem paga" });
+      // Mesmo plano, ciclo e valor ainda em aberto: reaproveita, em vez de criar outra cobrança no Asaas.
+      const open = await one<Parameters<typeof invoiceView>[0]>(
+        `SELECT ${INVOICE_COLUMNS} FROM invoices WHERE company_id = $1 AND provider = 'asaas' AND status = 'pending' AND cycle = $2 AND amount_cents = $3 AND plan_id = $4 AND expires_at > now() + interval '1 hour' ORDER BY id DESC LIMIT 1`,
+        [companyId, cycle, quote.amount, sub.plan_id]
+      );
+      if (open) return res.json({ configured: true, provider: "asaas", invoice: invoiceView(open) });
+      try {
+        await reserveCoupon(quote.couponId);
+      } catch (err) {
+        return res.status(400).json({ error: (err as Error).message });
+      }
+      // Vence em 3 dias (data de São Paulo); a fatura some da tela depois disso.
+      const due = new Date(Date.now() + 3 * 86400000).toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" });
+      const invoice = await one<{ id: number }>(
+        "INSERT INTO invoices (company_id, plan_id, amount_cents, method, cycle, provider, expires_at) VALUES ($1,$2,$3,'asaas',$4,'asaas',($5::date + interval '1 day' - interval '1 second') AT TIME ZONE 'America/Sao_Paulo') RETURNING id",
+        [companyId, sub.plan_id, quote.amount, cycle, due]
+      );
+      try {
+        const customerId = await asaasCustomer({ companyId, name: String(sub.name || user.name || ""), email: String(user.email || ""), taxId });
+        const payment = await createAsaasPayment({
+          customerId,
+          amountCents: quote.amount,
+          description: `Achadinhos ${sub.plan_name} (${cycle})`,
+          reference: `achadinhos-${invoice!.id}`,
+          dueDate: due
+        });
+        const row = await one<Parameters<typeof invoiceView>[0]>(
+          `UPDATE invoices SET external_id = $2, payload = $3::jsonb WHERE id = $1 RETURNING ${INVOICE_COLUMNS}`,
+          [invoice!.id, payment.id, JSON.stringify({ qrText: payment.qrText, qrImage: payment.qrImage, invoiceUrl: payment.invoiceUrl })]
+        );
+        await q("UPDATE companies SET tax_id = $2 WHERE id = $1", [companyId, taxId]);
+        await audit(companyId, user.id, "payment", `Cobrança Asaas criada: ${sub.plan_name} (${cycle})`);
+        return res.json({ configured: true, provider: "asaas", invoice: invoiceView(row!) });
+      } catch (err) {
+        const reason = asaasError(err);
+        const status = (err as { response?: { status?: number } })?.response?.status || null;
+        await q("UPDATE invoices SET status = 'failed', payload = $2::jsonb WHERE id = $1", [invoice!.id, JSON.stringify({ error: reason, httpStatus: status })]);
+        console.error(`[billing] Asaas recusou a fatura ${invoice!.id} (HTTP ${status ?? "-"}): ${reason}`);
+        if (quote.couponId) await q("UPDATE coupons SET used_count = greatest(0, used_count - 1) WHERE id = $1", [quote.couponId]);
+        return res.status(502).json({ error: reason });
+      }
+    }
     const linkCycle = CYCLE_DAYS[String(req.body?.cycle)] ? String(req.body.cycle) : "monthly";
     const linkSub = await loadCheckoutSub(companyId, req.body?.planSlug);
     const payLink = linkSub?.pay_links?.[linkCycle];
@@ -2535,6 +2665,38 @@ app.post("/api/admin/invoices/:id/confirm", auth, admin, async (req, res, next) 
   } catch (err) {
     next(err);
   }
+});
+
+/**
+ * Aviso do Asaas. Autenticado pelo cabeçalho asaas-access-token (sem token configurado: recusa, fail-closed).
+ * O corpo só serve para achar a cobrança; o pagamento é conferido direto no Asaas antes de liberar.
+ * Responde 200 mesmo para cobrança desconhecida: o Asaas pausa a fila depois de 15 falhas seguidas.
+ */
+app.post("/api/billing/asaas/webhook", async (req, res) => {
+  const cfg = await loadAsaas().catch(() => null);
+  if (!cfg?.webhookToken) {
+    console.error("[billing] aviso do Asaas recusado: token do webhook não configurado");
+    return res.status(503).json({ error: "Webhook não configurado" });
+  }
+  if (!asaasWebhookAllowed(req.headers["asaas-access-token"], cfg.webhookToken)) return res.status(401).json({ error: "Não autorizado" });
+  const event = String(req.body?.event || "");
+  const paymentId = String(req.body?.payment?.id || "").slice(0, 80);
+  const reference = String(req.body?.payment?.externalReference || "");
+  try {
+    if (paymentId && /^PAYMENT_/.test(event)) {
+      const inv = await one<{ id: number; company_id: number; external_id: string | null; amount_cents: number; status: string; expires_at: string | null }>(
+        "SELECT id, company_id, external_id, amount_cents, status, expires_at FROM invoices WHERE provider = 'asaas' AND (external_id = $1 OR $2 = 'achadinhos-' || id::text) LIMIT 1",
+        [paymentId, reference]
+      );
+      if (inv) {
+        if (!inv.external_id) await q("UPDATE invoices SET external_id = $2 WHERE id = $1", [inv.id, paymentId]);
+        await refreshAsaasInvoice({ ...inv, external_id: inv.external_id || paymentId });
+      }
+    }
+  } catch (err) {
+    console.error("[billing] aviso do Asaas", asaasError(err));
+  }
+  res.json({ ok: true });
 });
 
 /** Aviso do PagBank. O corpo não é confiável: só serve para achar a cobrança, que é conferida direto no PagBank. */

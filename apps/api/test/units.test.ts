@@ -1065,3 +1065,20 @@ test("Cobrança: mensagem leve com o resultado do robô, valor e link de pagamen
   assert.doesNotMatch(venceu, /R\$/);
   assert.match(venceu, /prontinho/);
 });
+
+test("Asaas: aviso só passa com o token certo (e nunca sem token configurado)", async () => {
+  const { asaasWebhookAllowed } = await import("../src/asaas");
+  const token = "a".repeat(48);
+  assert.equal(asaasWebhookAllowed(token, token), true);
+  assert.equal(asaasWebhookAllowed("b".repeat(48), token), false);
+  assert.equal(asaasWebhookAllowed(undefined, token), false);
+  assert.equal(asaasWebhookAllowed(token.slice(1), token), false);
+  assert.equal(asaasWebhookAllowed("", ""), false, "sem token salvo: recusa");
+});
+
+test("Asaas: mensagem do erro sem vazar a chave", async () => {
+  const { asaasError } = await import("../src/asaas");
+  assert.match(asaasError({ response: { status: 401, data: { errors: [{ code: "invalid_access_token" }] } } }), /recusou a chave/);
+  assert.equal(asaasError({ response: { status: 400, data: { errors: [{ code: "x", description: "CPF inválido" }] } } }), "Asaas: CPF inválido");
+  assert.match(asaasError({ response: { status: 503 } }), /não respondeu/);
+});

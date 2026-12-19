@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { supportLink } from "./SupportWhats";
 
-type Invoice = { id: number; amountCents: number; cycle: string; status: string; provider: string; qrText: string; qrImage: string; expiresAt: string | null; paidAt: string | null };
+type Invoice = { id: number; amountCents: number; cycle: string; status: string; provider: string; qrText: string; qrImage: string; invoiceUrl?: string; expiresAt: string | null; paidAt: string | null };
 type Billing = {
-  provider: "pagbank" | "efi" | "link" | null;
+  provider: "pagbank" | "efi" | "link" | "asaas" | null;
   /** Pagamento pelo link do PagBank esperando o super admin confirmar. */
   awaiting: { id: number; amountCents: number; cycle: string; createdAt: string; link: string } | null;
   plan: { slug: string; name: string; prices: Record<string, number | null> };
@@ -66,7 +66,7 @@ export function BillingView({ onPaid, tell }: { onPaid: () => Promise<unknown>; 
         await onPaid();
         await load();
       } else if (force) {
-        tell("Ainda não caiu", "O PagBank ainda não confirmou. Pode levar alguns segundos; a tela atualiza sozinha.");
+        tell("Ainda não caiu", "O pagamento ainda não foi confirmado. Pode levar alguns segundos (boleto: até 3 dias úteis); a tela atualiza sozinha.");
       }
     } catch (err) {
       if (force) tell("Não consultou", err instanceof Error ? err.message : "Falha", "bad");
@@ -153,7 +153,7 @@ Segue o comprovante:`;
 
   return (
     <section className="aff-block" style={{ maxWidth: 560 }}>
-      <header className="aff-guide__head"><h2>Minha assinatura</h2><p>{data?.provider === "link" || data?.plans?.some((plan) => Object.keys(plan.links || {}).length) ? "Pague com Pix e mande o comprovante no WhatsApp." : "Pague com Pix e a liberação é na hora."}</p></header>
+      <header className="aff-guide__head"><h2>Minha assinatura</h2><p>{data?.provider === "asaas" ? "Pague com Pix, cartão ou boleto. A liberação é automática." : data?.provider === "link" || data?.plans?.some((plan) => Object.keys(plan.links || {}).length) ? "Pague com Pix e mande o comprovante no WhatsApp." : "Pague com Pix e a liberação é na hora."}</p></header>
       <div className="aff-prefs">
         <div className={`aff-wastate ${sub.companyStatus === "suspended" || late ? "is-off" : sub.status === "active" ? "is-on" : "is-qr"}`}>
           <strong>{data.plan.name} · {statusText}</strong>
@@ -208,16 +208,21 @@ Segue o comprovante:`;
           <p className="aff-config-error">O pagamento online ainda não está ativo. Fale com o suporte para renovar.</p>
         ) : invoice && invoice.status === "pending" && !expired ? (
           <article className="aff-pref" style={{ justifyItems: "center", textAlign: "center" }}>
-            <strong>Pague {money(invoice.amountCents)} com Pix</strong>
+            <strong>Pague {money(invoice.amountCents)}{invoice.qrText ? " com Pix" : ""}</strong>
             {invoice.qrImage ? <img src={invoice.qrImage} alt="QR Code Pix" width={260} height={260} /> : null}
-            <small>Abra o app do banco, escolha Pix e leia o QR Code, ou use o copia e cola.</small>
-            <textarea readOnly value={invoice.qrText} rows={3} style={{ width: "100%", fontSize: 12 }} onFocus={(event) => event.currentTarget.select()} />
+            {invoice.qrText ? (
+              <>
+                <small>Abra o app do banco, escolha Pix e leia o QR Code, ou use o copia e cola.</small>
+                <textarea readOnly value={invoice.qrText} rows={3} style={{ width: "100%", fontSize: 12 }} onFocus={(event) => event.currentTarget.select()} />
+              </>
+            ) : null}
             <div className="aff-conn__actions">
-              <button type="button" className="is-solid" onClick={() => copy()}>Copiar código Pix</button>
+              {invoice.qrText ? <button type="button" className="is-solid" onClick={() => copy()}>Copiar código Pix</button> : null}
+              {invoice.invoiceUrl ? <a className={invoice.qrText ? "aff-linkbtn" : "is-solid"} href={invoice.invoiceUrl} target="_blank" rel="noopener noreferrer">{invoice.qrText ? "Prefiro cartão ou boleto" : "Pagar (Pix, cartão ou boleto)"}</a> : null}
               <button type="button" onClick={() => check(true)}>Já paguei</button>
             </div>
-            <small>⏳ Aguardando pagamento · expira em {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</small>
-            <small>Assim que o Pix cair, esta tela confirma sozinha.</small>
+            <small>⏳ Aguardando pagamento · {left > 3600 && invoice.expiresAt ? `vence em ${day(invoice.expiresAt)}` : `expira em ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`}</small>
+            <small>Assim que o pagamento cair, esta tela confirma sozinha e o plano é liberado.</small>
           </article>
         ) : (
           <article className="aff-pref">
@@ -235,7 +240,7 @@ Segue o comprovante:`;
                 {CYCLES.filter(([key]) => chosen.prices[key] != null).map(([key, label]) => <option key={key} value={key}>{label} · {money(Number(chosen.prices[key]))}</option>)}
               </select>
             </label>
-            {data.provider === "pagbank" && !byLink ? (
+            {(data.provider === "pagbank" || data.provider === "asaas") && !byLink ? (
               <label>CPF ou CNPJ de quem paga<input inputMode="numeric" value={taxId} placeholder={data.taxIdHint || "000.000.000-00"} onChange={(event) => setTaxId(event.target.value)} /></label>
             ) : null}
             {byLink ? (
@@ -250,9 +255,9 @@ Segue o comprovante:`;
             ) : (
               <>
                 <label>Cupom (opcional)<input value={coupon} onChange={(event) => setCoupon(event.target.value.toUpperCase())} /></label>
-                <small>{data.taxIdHint ? "Em branco usa o CPF/CNPJ já informado. " : ""}O PagBank exige o documento de quem paga.</small>
+                <small>{data.taxIdHint ? "Em branco usa o CPF/CNPJ já informado. " : ""}O CPF ou CNPJ de quem paga é obrigatório para emitir a cobrança.</small>
                 <div className="aff-conn__actions">
-                  <button type="button" className="is-solid" disabled={busy || data.provider === "link"} onClick={pay}>{busy ? "Gerando Pix…" : "Pagar com Pix"}</button>
+                  <button type="button" className="is-solid" disabled={busy || data.provider === "link"} onClick={pay}>{busy ? "Gerando cobrança…" : data.provider === "asaas" ? "Pagar (Pix, cartão ou boleto)" : "Pagar com Pix"}</button>
                 </div>
                 {data.provider === "link" ? <small>Esse período ainda não tem pagamento online. Escolha outro período ou fale com o suporte.</small> : null}
               </>
