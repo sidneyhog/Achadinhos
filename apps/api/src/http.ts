@@ -2678,7 +2678,12 @@ app.post("/api/billing/asaas/webhook", async (req, res) => {
     console.error("[billing] aviso do Asaas recusado: token do webhook não configurado");
     return res.status(503).json({ error: "Webhook não configurado" });
   }
-  if (!asaasWebhookAllowed(req.headers["asaas-access-token"], cfg.webhookToken)) return res.status(401).json({ error: "Não autorizado" });
+  if (!asaasWebhookAllowed(req.headers["asaas-access-token"], cfg.webhookToken)) {
+    // Só o tamanho (nunca o conteúdo): ajuda a ver token colado errado no Asaas (espaço a mais, chave da API no lugar).
+    const got = String(req.headers["asaas-access-token"] || "");
+    console.error(`[billing] aviso do Asaas recusado: token com ${got.length} caracteres (o certo tem ${cfg.webhookToken.length})${got.trim() !== got ? ", com espaço nas pontas" : ""}`);
+    return res.status(401).json({ error: "Não autorizado" });
+  }
   const event = String(req.body?.event || "");
   const paymentId = String(req.body?.payment?.id || "").slice(0, 80);
   const reference = String(req.body?.payment?.externalReference || "");
