@@ -55,6 +55,7 @@ const FILTERS = [
   ["suspended", "Suspensas"],
   ["blocked", "Bloqueadas"],
   ["canceled", "Canceladas"],
+  ["expired", "Vencidas"],
   ["courtesy", "Cortesias"]
 ] as const;
 
@@ -243,7 +244,8 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
   const companies = useMemo(() => searched.filter((company: any) => {
     if (filter === "courtesy" && !company.courtesy) return false;
     if (filter === "trial" && !(!company.courtesy && company.sub_status === "trialing" && company.status === "active")) return false;
-    if (filter === "active" && !(!company.courtesy && company.status === "active" && company.sub_status === "active")) return false;
+    if (filter === "active" && !(!company.courtesy && company.status === "active" && company.sub_status === "active" && !isExpired(company))) return false;
+    if (filter === "expired" && !isExpired(company)) return false;
     if (filter === "suspended" && !(company.status === "suspended" && company.sub_status !== "canceled")) return false;
     if (filter === "blocked" && company.status !== "blocked") return false;
     if (filter === "canceled" && company.sub_status !== "canceled") return false;
@@ -360,7 +362,7 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
   const counts: Partial<Record<View, number>> = { companies: companyCount, payments: pendingCount, logs: logCount };
 
   const mrr = useMemo(() => {
-    const names = new Set(searched.filter((company: any) => company.sub_status === "active" && !company.courtesy).map((company: any) => company.name));
+    const names = new Set(searched.filter((company: any) => company.sub_status === "active" && !company.courtesy && !isExpired(company)).map((company: any) => company.name));
     return (board?.subscriptions || []).reduce((sum: number, row: any) => {
       if (row.status !== "active" || !names.has(row.company) || row.amount_cents == null) return sum;
       const split = row.cycle === "yearly" ? 12 : row.cycle === "semiannual" ? 6 : row.cycle === "quarterly" ? 3 : 1;
@@ -369,7 +371,8 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
   }, [board, searched]);
 
   const trialCount = searched.filter((company: any) => !company.courtesy && company.sub_status === "trialing" && company.status === "active").length;
-  const payingCount = searched.filter((company: any) => !company.courtesy && company.status === "active" && company.sub_status === "active").length;
+  const payingCount = searched.filter((company: any) => !company.courtesy && company.status === "active" && company.sub_status === "active" && !isExpired(company)).length;
+  const expiredCount = searched.filter(isExpired).length;
   const courtesyCount = searched.filter((company: any) => company.courtesy).length;
   const suspendedCount = searched.filter((company: any) => company.status === "suspended" && company.sub_status !== "canceled").length;
 
@@ -525,7 +528,7 @@ export function Admin({ session, onLogout, onEnter, onRefresh }: { session: Sess
                 <button type="button" className="sx-btn is-solid" onClick={() => setCreateOpen(true)}>+ Nova empresa</button>
               </div>
               <section className="sx-stats">
-                {([["all", "", "Total", searched.length], ["trial", "is-trial", "Trial", trialCount], ["active", "is-active", "Pagantes", payingCount], ["courtesy", "is-courtesy", "Cortesias", courtesyCount], ["suspended", "is-suspended", "Suspensas", suspendedCount]] as const).map(([key, tone, label, value]) => (
+                {([["all", "", "Total", searched.length], ["trial", "is-trial", "Trial", trialCount], ["active", "is-active", "Pagantes", payingCount], ["courtesy", "is-courtesy", "Cortesias", courtesyCount], ["expired", "is-blocked", "Vencidas", expiredCount], ["suspended", "is-suspended", "Suspensas", suspendedCount]] as const).map(([key, tone, label, value]) => (
                   <button key={key} type="button" className={"sx-stat is-link " + tone + (filter === key ? " is-picked" : "")} onClick={() => setFilter(key)}><span>{label}</span><strong>{num(value)}</strong></button>
                 ))}
                 <article className="sx-stat" title="Receita recorrente mensal: soma das assinaturas pagas, convertida para valor por mês. Cortesias não entram."><span>Receita mensal (pagantes)</span><strong>{money(mrr)}</strong></article>
@@ -1117,10 +1120,18 @@ function Icon({ d }: { d: string }) {
   return <svg className="sx-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
 }
 
+/** Assinatura (paga ou teste) que passou da validade e não é cortesia: o robô já parou, falta pagar. */
+const isExpired = (company: any) => {
+  if (company.courtesy || company.status !== "active") return false;
+  const ends = company.sub_status === "trialing" ? company.trial_ends_at : company.sub_status === "active" ? company.current_period_end : null;
+  return Boolean(ends) && new Date(ends).getTime() < Date.now();
+};
+
 function StatusBadge({ company }: { company: any }) {
   const canceled = company.sub_status === "canceled";
-  const tone = company.status === "blocked" ? "bad" : canceled ? "off" : company.status === "suspended" ? "wait" : company.sub_status === "trialing" ? "trial" : "ok";
-  const label = company.status === "blocked" ? "Bloqueada" : canceled ? "Cancelada" : company.status === "suspended" ? "Suspensa" : company.sub_status === "trialing" ? "Teste" : "Ativa";
+  const expired = isExpired(company);
+  const tone = company.status === "blocked" ? "bad" : canceled ? "off" : company.status === "suspended" ? "wait" : expired ? "bad" : company.sub_status === "trialing" ? "trial" : "ok";
+  const label = company.status === "blocked" ? "Bloqueada" : canceled ? "Cancelada" : company.status === "suspended" ? "Suspensa" : expired ? (company.sub_status === "trialing" ? "Teste vencido" : "Vencida") : company.sub_status === "trialing" ? "Teste" : "Ativa";
   return <span className={`sx-badge is-${tone}`}>{label}</span>;
 }
 
