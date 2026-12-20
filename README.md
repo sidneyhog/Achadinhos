@@ -65,7 +65,16 @@ O super admin abre com menu lateral: dashboard, empresas (com busca, filtro e a�
 - Os cards e os gráficos saem do banco. Sem fatura paga, a receita fica em zero.
 - Dá para entrar na empresa como o dono e voltar pelo botão no topo do painel do cliente.
 - Suspender, bloquear, cancelar e excluir pedem confirmação. Renovar 30 dias é manual e não cobra na EFI.
-- Em Integrações ficam Client ID, Client Secret, chave PIX, ambiente sandbox/produção e o teste de conexão. O certificado PFX continua no servidor, em `EFI_CERT_PATH`.
+- Em Integrações fica a cobrança. **A ativa desde 19/12/2026 é o Asaas** (veja "Cobrança pelo Asaas" abaixo). PagBank e EFI continuam lá, desligados. Da EFI: Client ID, Client Secret, chave PIX, ambiente e teste de conexão; o certificado PFX fica no servidor, em `EFI_CERT_PATH`.
+
+### Cobrança pelo Asaas
+
+- **Cliente:** em *Minha assinatura* escolhe plano, período, informa CPF/CNPJ (e cupom) e clica em **Pagar (Pix, cartão ou boleto)**. O Pix aparece na tela (QR e copia e cola); cartão e boleto abrem a página do Asaas. A cobrança vale 3 dias. Valor mínimo: R$ 5,00.
+- **Liberação automática:** o Asaas avisa `POST /api/billing/asaas/webhook` (cabeçalho `asaas-access-token`). A API não confia no aviso: consulta a cobrança no Asaas e só libera se estiver `CONFIRMED`, `RECEIVED` ou `RECEIVED_IN_CASH` com o mesmo valor da fatura. A tela aberta também consulta a cada poucos segundos. Sem token configurado, o webhook responde 503 (fail-closed). Cada aviso aparece no log da API como `[billing] aviso do Asaas: ...`.
+- **Configurar (super admin → Integrações → Asaas):** cole a chave da API (`$aact_...`, fica cifrada), escolha o ambiente (a chave de sandbox não vale em produção), marque *Cobrança ativa* e salve. O cartão mostra a **URL do webhook** e o **token**: cadastre no Asaas em Integrações → Webhooks, com os eventos de Cobranças (pelo menos "Cobrança confirmada" e "Cobrança recebida"). Sem chave Pix na conta Asaas, o QR não aparece e o cliente paga pela página do Asaas.
+- **Mesma conta Asaas em outro sistema:** crie outro webhook (até 10 por conta), não troque o do Achadinhos. Cada webhook recebe os avisos de todas as cobranças da conta; o Achadinhos ignora as que não criou (referência `achadinhos-<nº da fatura>`) e responde 200.
+- **Com o Asaas ativo,** os links manuais por plano (Nubank/PagBank, `plans.pay_links`) ficam ocultos para o cliente e a cobrança pelo WhatsApp leva para `/assinatura`. Desligar o Asaas faz os links voltarem.
+- Código: `apps/api/src/asaas.ts` (cliente da API) e as rotas `/api/billing/*` e `/api/admin/asaas` em `apps/api/src/http.ts`.
 - O worker suspende a empresa que continua em teste, nunca pagou e passou do prazo configurado. Nos 7, 3 e 1 dias e no dia do vencimento o aviso aparece no painel. Com SMTP gravado em Configurações, o mesmo aviso sai por e-mail para o dono.
 - O cadastro pede cidade e estado. O dono cria gerente (opera) ou leitura (só acompanha) em Configurações → Equipe. O limite mensal de publicações trava o robô. A chave de API só nasce se o plano tiver a API marcada, e lê `/api/v1/offers`.
 - Depoimentos da landing são os que o super admin publica. Sem nenhum gravado, a seção não aparece.
