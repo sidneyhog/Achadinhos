@@ -193,6 +193,7 @@ const Icon = ({ name }: { name: string }) => {
 };
 
 const GUIDES = [
+  ["assinatura", "R$", "Minha assinatura", "Implementado", "Pagar a assinatura", "2 min · Conta · Iniciante", "Pix, cartão ou boleto. O pagamento é confirmado sozinho e o plano é liberado, sem mandar comprovante."],
   ["whatsapp", "WA", "WhatsApp", "Implementado", "Como conectar o WhatsApp", "5 min · Primeiros passos · Iniciante", "Cada conexão mostra os grupos dela. Uma conexão pode ficar só com uma loja."],
   ["telegram", "TG", "Telegram", "Implementação parcial", "Publicar no Telegram", "8 min · Primeiros passos · Iniciante", "Dá para ter vários bots. Cada um fica com a própria loja ou categoria."],
   ["ml", "ML", "Mercado Livre", "Implementado", "Configurar o Mercado Livre", "10 min · Lojas · Intermediário", "Conta e Matt Tool saem de um link seu. Cookie só entra no link oficial."],
@@ -415,6 +416,14 @@ function StoreHowTo({ id }: { id: string }) {
 
 /** Passo a passo de cada guia do Material de apoio. As lojas usam o mesmo texto da janela Configurar. */
 const GUIDE_STEPS: Record<string, string[]> = {
+  assinatura: [
+    "No menu, abra **Minha assinatura**.",
+    "Escolha o **plano** e o **período** (mensal, trimestral, semestral ou anual). Os períodos maiores saem mais baratos por mês.",
+    "Informe o **CPF ou CNPJ** de quem paga e, se tiver, o **cupom**. Clique em **Pagar (Pix, cartão ou boleto)**.",
+    "Formas de pagamento:\n- **Pix**: leia o QR Code na tela ou use o **copia e cola** no app do banco\n- **Cartão ou boleto**: clique em **Prefiro cartão ou boleto** e pague na página segura do Asaas",
+    "Pronto: quando o pagamento cai, a tela mostra **Pagamento confirmado** e o plano é liberado sozinho. Pix e cartão: na hora. Boleto: quando o banco compensar (até 3 dias úteis).",
+    "Dicas:\n- **Não precisa mandar comprovante**: a confirmação é automática\n- A cobrança fica aberta por **3 dias**; se vencer, gere outra na mesma tela\n- Dúvidas: botão **Ajuda pelo WhatsApp**"
+  ],
   whatsapp: [
     "Vá em **Conexões** e clique em **Nova conexão**. Escolha **WhatsApp** e dê um nome (ex.: AchadosSp).",
     "Clique em **Conectar WhatsApp**. Aparece um **QR code**.",
@@ -1369,7 +1378,7 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
             const suspended = sub.company_status === "suspended";
             if (!suspended && (left == null || left > 3)) return null;
             const text = suspended ? "Sua conta está suspensa e o robô parou." : left! <= 0 ? (sub.status === "trialing" ? "Seu teste grátis terminou." : "Sua assinatura venceu.") : `${sub.status === "trialing" ? "Seu teste grátis" : "Sua assinatura"} vence em ${left} dia${left === 1 ? "" : "s"}.`;
-            return <div className="aff-banner"><strong>{text}</strong> Pague com Pix para o robô continuar publicando.<button type="button" onClick={() => setView("billing")}>Pagar agora</button></div>;
+            return <div className="aff-banner"><strong>{text}</strong> Pague com Pix, cartão ou boleto para o robô continuar publicando.<button type="button" onClick={() => setView("billing")}>Pagar agora</button></div>;
           })()}
           {session.user.role === "member" ? <div className="aff-banner">Sua conta é só de leitura. Quem altera a operação é o dono ou um gerente.</div> : null}
           {feed.map((item) => (
@@ -2450,7 +2459,9 @@ export function Panel({ session, onLogout, onRefresh, onReturn }: { session: Ses
                       {item[3] === "Em breve" ? null : (
                         <div className="aff-guide-card__actions">
                           <button type="button" className="is-solid" onClick={() => setGuide(guide === item[0] ? "" : item[0])}>{guide === item[0] ? "Fechar guia" : "Abrir guia"}</button>
-                          {item[0] === "whatsapp" || item[0] === "telegram" ? (
+                          {item[0] === "assinatura" ? (
+                            <button type="button" onClick={() => setView("billing")}>Ir para Minha assinatura</button>
+                          ) : item[0] === "whatsapp" || item[0] === "telegram" ? (
                             // WhatsApp e Telegram se configuram em Conexões; antes o botão levava para Lojas.
                             <button type="button" onClick={() => setView("groups")}>Ir para Conexões</button>
                           ) : (

@@ -40,7 +40,7 @@ const faqs = [
   ["Posso publicar no Status do WhatsApp e no Telegram?", "Sim. Além dos grupos, o Achadinhos publica no Status do WhatsApp e em grupos e canais do Telegram, cada um com o próprio ritmo e as próprias lojas."],
   ["Vai repetir sempre as mesmas ofertas?", "Não. O mesmo produto (ou uma variação dele) não volta ao mesmo grupo por 72 horas, e o robô intercala os tipos de produto para não mandar três air fryers seguidas."],
   ["Corro risco de ter o número bloqueado?", "Você controla o ritmo de cada loja, quantas ofertas por vez e os horários. Se o número for removido de um grupo, o robô desliga aquele grupo sozinho. Recomendamos usar um número só para o robô e grupos que aceitam divulgação."],
-  ["Como funciona o teste grátis e o pagamento?", "A conta começa com dias grátis no plano escolhido, sem pagar nada. Depois, você paga por Pix (mensal, trimestral, semestral ou anual) e a liberação é na hora. Dá para trocar de plano na própria tela de pagamento."],
+  ["Como funciona o teste grátis e o pagamento?", "A conta começa com dias grátis no plano escolhido, sem pagar nada e sem cadastrar cartão. Depois, você paga em Minha assinatura com Pix, cartão de crédito ou boleto (mensal, trimestral, semestral ou anual). O pagamento é confirmado sozinho e o plano é liberado na hora (no boleto, quando o banco compensar). Dá para trocar de plano na própria tela de pagamento."],
   ["Posso cancelar quando quiser?", "Sim. Não há fidelidade nem multa: é só não renovar."]
 ];
 
@@ -135,7 +135,7 @@ export function Landing({ onLogin, onRegister }: { onLogin: () => void; onRegist
             </div>
             <ul className="land-checks">
               <li><Icon d={icons.check} />{trialDays ? `${trialDays} dias grátis` : "Teste grátis"}</li>
-              <li><Icon d={icons.check} />Sem cartão: pague por Pix depois</li>
+              <li><Icon d={icons.check} />Teste sem cartão. Depois: Pix, cartão ou boleto</li>
               <li><Icon d={icons.check} />Sem fidelidade</li>
             </ul>
           </div>
@@ -302,7 +302,7 @@ export function Landing({ onLogin, onRegister }: { onLogin: () => void; onRegist
           <div className="land-wrap land-reveal">
             <div className="land-head">
               <h2>Comece grátis. Escolha o plano depois.</h2>
-              <p>{trialDays ? `${trialDays} dias grátis em qualquer plano. ` : ""}Depois, pague por Pix com liberação na hora, e troque de plano quando quiser.</p>
+              <p>{trialDays ? `${trialDays} dias grátis em qualquer plano. ` : ""}Depois, pague com Pix, cartão ou boleto, com liberação automática, e troque de plano quando quiser.</p>
             </div>
             <div className={`land-plans is-${Math.min(plans.length, 3)}`}>
               {plans.map((plan, index) => {
@@ -402,7 +402,7 @@ export function Landing({ onLogin, onRegister }: { onLogin: () => void; onRegist
           <div className="land-wrap land-legal">
             <h2>{legal === "termos" ? "Termos de Uso" : legal === "privacidade" ? "Política de Privacidade" : "Contato"}</h2>
             {legal === "termos" ? (
-              <p>O uso segue o plano contratado. O teste grátis pode ser encerrado a qualquer momento; depois dele, a assinatura é paga por Pix e renovada só se você pagar o próximo período. Os limites de grupos, conexões e usuários são os do plano. Você é responsável pelas regras de cada grupo e das lojas de afiliados.</p>
+              <p>O uso segue o plano contratado. O teste grátis pode ser encerrado a qualquer momento; depois dele, a assinatura é paga com Pix, cartão de crédito ou boleto (processados pelo Asaas) e renovada só se você pagar o próximo período. Os limites de grupos, conexões e usuários são os do plano. Você é responsável pelas regras de cada grupo e das lojas de afiliados.</p>
             ) : legal === "privacidade" ? (
               <p>Cada empresa acessa somente os próprios grupos, contatos, lojas e credenciais. Esses dados não são exibidos para as outras contas da plataforma.</p>
             ) : (

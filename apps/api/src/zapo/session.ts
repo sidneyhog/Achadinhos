@@ -48,6 +48,34 @@ export type LiveSession = {
   };
 };
 
+/**
+ * Versão atual do WhatsApp Web, buscada da fonte pública e guardada por 6 h (todas as conexões usam a mesma).
+ * Se a busca falhar, usa a última que deu certo; sem nenhuma, a conexão falha e tenta de novo depois (não cai
+ * para a versão velha embutida, que o WhatsApp recusa).
+ */
+const waVersion = { value: "", at: 0, loading: null as Promise<string> | null };
+export const currentWaVersion = async (): Promise<string> => {
+  if (waVersion.value && Date.now() - waVersion.at < 6 * 3600 * 1000) return waVersion.value;
+  if (waVersion.loading) return waVersion.loading;
+  waVersion.loading = (async () => {
+    try {
+      const { fetchLatestWaWebVersion } = await import("zapo-js");
+      const fetched = await fetchLatestWaWebVersion({ timeoutMs: 15000 });
+      const value = typeof fetched === "string" ? fetched : String((fetched as { version?: unknown })?.version || "");
+      if (!/^2\.\d+\.\d+/.test(value)) throw new Error(`versão inválida: ${value}`);
+      waVersion.value = value;
+      waVersion.at = Date.now();
+      return value;
+    } catch (err) {
+      if (waVersion.value) return waVersion.value;
+      throw err;
+    } finally {
+      waVersion.loading = null;
+    }
+  })();
+  return waVersion.loading;
+};
+
 const live = new Map<number, LiveSession>();
 /** Worker desligando: nenhuma sessão nova sobe (o resume roda a cada 2 s). */
 let closingAll = false;
@@ -169,9 +197,11 @@ export const startSession = async (row: { id: number; company_id: number; name: 
         sessionId: `${row.company_id}-${row.id}`,
         connectTimeoutMs: 120_000,
         nodeQueryTimeoutMs: 30_000,
-        // 16/11/2026: o WhatsApp passou a recusar a versão embutida (HTTP 405 / failure_client_too_old) e as
-        // conexões ficaram em "reconnecting". Com isto o cliente busca a versão atual do WhatsApp Web e reconecta sozinho.
-        recoverFromClientTooOld: true,
+        // A versão do WhatsApp Web embutida na biblioteca fica velha e o WhatsApp recusa (405 / failure_client_too_old).
+        // A "recuperação" da biblioteca (recoverFromClientTooOld) reconectava depois da recusa e, a cada reinício do
+        // worker, sessões salvas voltavam a pedir QR (16/11, 16/12 e 19/12/2026). Agora a versão atual é buscada ANTES
+        // de conectar, então não há recusa nem recuperação.
+        version: currentWaVersion,
         // Sem isto a agenda que chega no retrato completo não vira evento.
         chatEvents: { emitSnapshotMutations: true }
       },

@@ -1,3 +1,4 @@
+import { loadAsaas } from "./asaas";
 import { audit, q } from "./db";
 import { sendMail, smtpReady } from "./mail";
 import { notifyOwner } from "./notify";
@@ -27,7 +28,8 @@ export const billingHourOk = (now: Date) => {
 const money = (cents: number) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 /** Texto da cobrança pelo WhatsApp: leve, com o resultado do robô e o link de pagamento. Exportada para teste. */
-export const billingMessage = (input: { owner: string; days: number; ends: Date; posts: number; priceCents: number; link: string }) => {
+export const billingMessage = (input: { owner: string; days: number; ends: Date; posts: number; priceCents: number; link: string; methods?: string }) => {
+  const how = input.methods || "no Pix";
   const first = String(input.owner || "").trim().split(/\s+/)[0] || "tudo bem";
   const date = input.ends.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit" });
   const price = input.priceCents > 0 ? ` (${money(input.priceCents)})` : "";
@@ -40,8 +42,8 @@ export const billingMessage = (input: { owner: string; days: number; ends: Date;
       ? `Fala, ${first}! 👋 Aqui é o Sidney, do Achadinhos.\n\nPassando rapidinho: sua mensalidade vence *amanhã* (${date}).`
       : `Fala, ${first}! 👋 Aqui é o Sidney, do Achadinhos.\n\nSó um toque: sua mensalidade vence em ${input.days} dias (${date}).`;
   const cta = input.days <= 0
-    ? `Pra ele não tirar férias e seus grupos não ficarem parados, renova aqui${price}, leva 1 minutinho no Pix:\n👉 ${input.link}`
-    : `Pra ele continuar trabalhando por você sem parar, é só renovar aqui${price}, 1 minutinho no Pix:\n👉 ${input.link}`;
+    ? `Pra ele não tirar férias e seus grupos não ficarem parados, renova aqui${price}, leva 1 minutinho ${how}:\n👉 ${input.link}`
+    : `Pra ele continuar trabalhando por você sem parar, é só renovar aqui${price}, 1 minutinho ${how}:\n👉 ${input.link}`;
   return `${opening}\n\n${result}\n\n${cta}\n\nSe já pagou, desconsidera 😉 Valeu pela parceria! 🙌`;
 };
 
@@ -74,8 +76,13 @@ const sendBilling = async (row: DueRow, days: number, ends: Date, senderCompany:
     [row.id]
   );
   const cycle = row.cycle || "monthly";
-  const link = row.pay_links?.[cycle] || row.pay_links?.monthly || `${publicUrl.replace(/\/+$/, "")}/assinatura`;
-  const text = billingMessage({ owner: row.owner, days, ends, posts: stats?.posts || 0, priceCents: Number(row.price_cents ?? row.monthly_cents ?? 0), link });
+  // Com o Asaas ativo o link é a tela "Minha assinatura" do painel (Pix, cartão ou boleto, liberação automática);
+  // os links do Nubank só valem quando o Asaas está desligado.
+  const asaas = await loadAsaas().catch(() => null);
+  const panel = `${publicUrl.replace(/\/+$/, "")}/assinatura`;
+  const link = asaas?.active ? panel : (row.pay_links?.[cycle] || row.pay_links?.monthly || panel);
+  const methods = asaas?.active ? "(Pix, cartão ou boleto)" : "no Pix";
+  const text = billingMessage({ owner: row.owner, days, ends, posts: stats?.posts || 0, priceCents: Number(row.price_cents ?? row.monthly_cents ?? 0), link, methods });
   let error = "";
   try {
     await live.client.message.send(jid, text);

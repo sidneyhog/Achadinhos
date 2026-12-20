@@ -161,6 +161,11 @@ export const migrate = async () => {
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS amazon_sources TEXT NOT NULL DEFAULT '';
     -- Conta do Mercado Livre conectada à plataforma (OAuth): o token do app deixou de ver preço em 16/12/2026.
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_refresh_enc TEXT NOT NULL DEFAULT '';
+    -- Asaas: chave da API e token do webhook cifrados; cliente do Asaas de cada empresa.
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS asaas_key_enc TEXT NOT NULL DEFAULT '';
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS asaas_sandbox BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS asaas_webhook_token_enc TEXT NOT NULL DEFAULT '';
+    ALTER TABLE companies ADD COLUMN IF NOT EXISTS asaas_customer_id TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_id TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_nick TEXT NOT NULL DEFAULT '';
     ALTER TABLE platform_settings ADD COLUMN IF NOT EXISTS ml_user_connected_at TIMESTAMPTZ;
