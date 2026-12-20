@@ -2859,7 +2859,9 @@ app.get("/api/notices", auth, async (req, res) => {
   // Cortesia não vê aviso de vencimento (nem os criados antes de virar cortesia).
   const rows = await q(
     `SELECT n.id, n.title, n.body, n.status, n.channel, n.detail, n.created_at FROM notices n JOIN companies c ON c.id = n.company_id
-     WHERE n.company_id = $1 AND n.read_at IS NULL AND NOT (c.courtesy AND n.kind LIKE 'due_%') ORDER BY n.id DESC LIMIT 10`,
+     WHERE n.company_id = $1 AND n.read_at IS NULL AND NOT (c.courtesy AND n.kind LIKE 'due_%')
+       -- Registro das cobranças mandadas pelo WhatsApp (wa_...): é do super admin, não aparece no painel do cliente.
+       AND n.kind NOT LIKE 'wa\_%' ORDER BY n.id DESC LIMIT 10`,
     [companyId]
   );
   res.json({ notices: rows });
