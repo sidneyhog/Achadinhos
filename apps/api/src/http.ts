@@ -10,6 +10,7 @@ import { decrypt, encrypt } from "./secrets";
 import { createBoleto, createCard, createPix, efiConfigured, testEfiConnection } from "./efi";
 import { mlAuthorizeUrl, mlDisconnect, mlFinishLogin, mlRedirectUri, mlUserStatus } from "./deals/mlUserAuth";
 import { isNubankLink, isPixCode, payLinksOf } from "./payLinks";
+import { BILLING_NOTICE_KINDS_SQL, closeBillingNotices } from "./notify";
 import { createPagbankPix, getPagbankOrder, loadPagbank, pagbankError, testPagbank } from "./pagbank";
 import { asaasCustomer, asaasError, asaasWebhookAllowed, createAsaasPayment, ensureAsaasWebhookToken, getAsaasPayment, loadAsaas, testAsaas } from "./asaas";
 import { loadEfiRuntime, loadPlatform } from "./platform";
@@ -699,8 +700,9 @@ app.post("/api/admin/companies/:id/enter", auth, admin, async (req, res) => {
 app.post("/api/admin/companies/:id/renew", auth, admin, async (req, res) => {
   const id = Number(req.params.id);
   const days = Math.min(365, Math.max(1, Number(req.body?.days) || 30));
-  await q("UPDATE subscriptions SET status = 'active', current_period_end = now() + ($2 || ' days')::interval, updated_at = now() WHERE company_id = $1", [id, String(days)]);
+  await q("UPDATE subscriptions SET status = 'active', canceled_at = NULL, current_period_end = now() + ($2 || ' days')::interval, updated_at = now() WHERE company_id = $1", [id, String(days)]);
   await q("UPDATE companies SET status = 'active', updated_at = now() WHERE id = $1 AND status <> 'blocked'", [id]);
+  await closeBillingNotices(id);
   await audit(id, (req as Request & { auth: AuthUser }).auth.id, "renew", `Renovação manual de ${days} dias`, ipOf(req));
   res.json({ ok: true });
 });
@@ -980,12 +982,13 @@ app.post("/api/admin/companies/:id/payment", auth, admin, async (req, res) => {
       [id, sub.plan_id, amount, cycle, `manual-${crypto.randomBytes(8).toString("hex")}`]
     );
     await tx.q(
-      "UPDATE subscriptions SET status = 'active', current_period_end = GREATEST(now(), coalesce(current_period_end, now())) + ($2 || ' days')::interval, updated_at = now() WHERE company_id = $1",
+      "UPDATE subscriptions SET status = 'active', canceled_at = NULL, current_period_end = GREATEST(now(), coalesce(current_period_end, now())) + ($2 || ' days')::interval, updated_at = now() WHERE company_id = $1",
       [id, String(days)]
     );
     await tx.q("UPDATE companies SET status = 'active', updated_at = now() WHERE id = $1 AND status <> 'blocked'", [id]);
     await tx.q(PARTNER_COMMISSION_SQL, [invoice!.id]);
   });
+  await closeBillingNotices(id);
   await audit(id, (req as Request & { auth: AuthUser }).auth.id, "payment", `Pagamento manual de ${(amount / 100).toFixed(2)} (${days} dias)`, ipOf(req));
   res.json({ ok: true });
 });
@@ -2370,8 +2373,8 @@ app.get("/api/billing", auth, async (req, res, next) => {
     const pag = await loadPagbank();
     const asaas = await loadAsaas();
     const provider = asaas.active ? "asaas" : pag.active && pag.token ? "pagbank" : (await efiConfigured()) ? "efi" : null;
-    const sub = await one<{ status: string; cycle: string | null; trial_ends_at: string | null; current_period_end: string | null; company_status: string; courtesy: boolean; tax_id: string; plan_name: string; plan_slug: string; monthly_cents: number; quarterly_cents: number | null; semiannual_cents: number | null; yearly_cents: number }>(
-      `SELECT s.status, s.cycle, s.trial_ends_at, s.current_period_end, c.status AS company_status, c.courtesy, c.tax_id, p.name AS plan_name, p.slug AS plan_slug,
+    const sub = await one<{ status: string; cycle: string | null; trial_ends_at: string | null; current_period_end: string | null; canceled_at: string | null; company_status: string; courtesy: boolean; tax_id: string; plan_name: string; plan_slug: string; monthly_cents: number; quarterly_cents: number | null; semiannual_cents: number | null; yearly_cents: number }>(
+      `SELECT s.status, s.cycle, s.trial_ends_at, s.current_period_end, s.canceled_at, c.status AS company_status, c.courtesy, c.tax_id, p.name AS plan_name, p.slug AS plan_slug,
               p.monthly_cents, p.quarterly_cents, p.semiannual_cents, p.yearly_cents
        FROM subscriptions s JOIN plans p ON p.id = s.plan_id JOIN companies c ON c.id = s.company_id WHERE s.company_id = $1`,
       [companyId]
@@ -2412,11 +2415,52 @@ app.get("/api/billing", auth, async (req, res, next) => {
         // "pix" = copia e cola mostrado aqui; "page" = página do PagBank. O conteúdo só sai no checkout.
         links: asaas.active ? {} : Object.fromEntries(Object.entries(plan.pay_links || {}).map(([cycle, link]) => [cycle, isPixCode(String(link)) ? "pix" : isNubankLink(String(link)) ? "nubank" : "page"]))
       })),
-      subscription: { status: sub.status, cycle: sub.cycle, trialEndsAt: sub.trial_ends_at, currentPeriodEnd: sub.current_period_end, companyStatus: sub.company_status, courtesy: Boolean(sub.courtesy) },
+      subscription: { status: sub.status, cycle: sub.cycle, trialEndsAt: sub.trial_ends_at, currentPeriodEnd: sub.current_period_end, canceledAt: sub.canceled_at, companyStatus: sub.company_status, courtesy: Boolean(sub.courtesy) },
       taxIdHint: digits ? `${"•".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}` : "",
       open: open ? invoiceView(open) : null,
       history: history.map(invoiceView)
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * O dono cancela a assinatura pelo painel. O plano segue valendo até o fim do período pago (ou do teste):
+ * o robô publica até lá e depois para. Não há mais aviso de cobrança. Pagar de novo desfaz o cancelamento.
+ */
+app.post("/api/billing/cancel", auth, async (req, res, next) => {
+  try {
+    const actor = (req as Request & { auth: AuthUser }).auth;
+    if (actor.role !== "owner") return res.status(403).json({ error: "Só o dono da empresa cancela a assinatura" });
+    const companyId = companyIdOf(req);
+    const sub = await one<{ ends_at: string | null }>(
+      `UPDATE subscriptions SET canceled_at = now(), updated_at = now()
+       WHERE company_id = $1 AND canceled_at IS NULL AND status IN ('trialing', 'active', 'past_due')
+       RETURNING coalesce(current_period_end, trial_ends_at) AS ends_at`,
+      [companyId]
+    );
+    if (!sub) return res.status(400).json({ error: "A assinatura já está cancelada" });
+    await closeBillingNotices(companyId);
+    await audit(companyId, actor.id, "cancel", "Cliente cancelou a assinatura pelo painel (vale até o fim do período)", ipOf(req));
+    res.json({ ok: true, endsAt: sub.ends_at });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/billing/cancel/undo", auth, async (req, res, next) => {
+  try {
+    const actor = (req as Request & { auth: AuthUser }).auth;
+    if (actor.role !== "owner") return res.status(403).json({ error: "Só o dono da empresa altera a assinatura" });
+    const companyId = companyIdOf(req);
+    const sub = await one<{ id: number }>(
+      "UPDATE subscriptions SET canceled_at = NULL, updated_at = now() WHERE company_id = $1 AND canceled_at IS NOT NULL AND status IN ('trialing', 'active', 'past_due') RETURNING id",
+      [companyId]
+    );
+    if (!sub) return res.status(400).json({ error: "Não há cancelamento para desfazer" });
+    await audit(companyId, actor.id, "cancel", "Cliente desfez o cancelamento da assinatura", ipOf(req));
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }
@@ -2762,7 +2806,7 @@ const settleInvoice = async (invoiceId: number, payload: unknown) => {
     const days = CYCLE_DAYS[inv.cycle] || 30;
     await tx.q(
       // plan_id da fatura: o plano escolhido na hora de pagar passa a valer só agora, com o pagamento confirmado.
-      `UPDATE subscriptions SET status = 'active', cycle = $3, plan_id = coalesce($4, plan_id),
+      `UPDATE subscriptions SET status = 'active', canceled_at = NULL, cycle = $3, plan_id = coalesce($4, plan_id),
          current_period_end = GREATEST(now(), coalesce(current_period_end, now()), CASE WHEN status = 'trialing' THEN coalesce(trial_ends_at, now()) ELSE now() END) + ($2 || ' days')::interval,
          updated_at = now()
        WHERE company_id = $1`,
@@ -2773,7 +2817,10 @@ const settleInvoice = async (invoiceId: number, payload: unknown) => {
     await tx.q(PARTNER_COMMISSION_SQL, [inv.id]);
     return inv;
   });
-  if (applied) await audit(applied.company_id, null, "payment", "Pagamento confirmado");
+  if (applied) {
+    await closeBillingNotices(applied.company_id);
+    await audit(applied.company_id, null, "payment", "Pagamento confirmado");
+  }
   return Boolean(applied);
 };
 
@@ -2864,9 +2911,10 @@ app.get("/api/notices", auth, async (req, res) => {
   // Cortesia não vê aviso de vencimento (nem os criados antes de virar cortesia).
   const rows = await q(
     `SELECT n.id, n.title, n.body, n.status, n.channel, n.detail, n.created_at FROM notices n JOIN companies c ON c.id = n.company_id
-     WHERE n.company_id = $1 AND n.read_at IS NULL AND NOT (c.courtesy AND n.kind LIKE 'due_%')
+     WHERE n.company_id = $1 AND n.read_at IS NULL AND NOT (c.courtesy AND ${BILLING_NOTICE_KINDS_SQL.replace(/kind/g, "n.kind")})
        -- Registro das cobranças mandadas pelo WhatsApp (wa_...): é do super admin, não aparece no painel do cliente.
-       AND n.kind NOT LIKE 'wa\_%' ORDER BY n.id DESC LIMIT 10`,
+       -- O aviso de WhatsApp desconectado (wa_down:...) é para o cliente e continua aparecendo.
+       AND (n.kind NOT LIKE 'wa\\_%' OR n.kind LIKE 'wa\\_down:%') ORDER BY n.id DESC LIMIT 10`,
     [companyId]
   );
   res.json({ notices: rows });
