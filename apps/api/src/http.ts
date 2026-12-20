@@ -2682,6 +2682,8 @@ app.post("/api/billing/asaas/webhook", async (req, res) => {
   const event = String(req.body?.event || "");
   const paymentId = String(req.body?.payment?.id || "").slice(0, 80);
   const reference = String(req.body?.payment?.externalReference || "");
+  // Uma linha por aviso (sem dados do pagador): mostra no log que o webhook está chegando.
+  console.log(`[billing] aviso do Asaas: ${event || "-"} ${paymentId || "-"} ${reference || ""}`.trim());
   try {
     if (paymentId && /^PAYMENT_/.test(event)) {
       const inv = await one<{ id: number; company_id: number; external_id: string | null; amount_cents: number; status: string; expires_at: string | null }>(
