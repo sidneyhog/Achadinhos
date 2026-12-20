@@ -1082,3 +1082,11 @@ test("Asaas: mensagem do erro sem vazar a chave", async () => {
   assert.equal(asaasError({ response: { status: 400, data: { errors: [{ code: "x", description: "CPF inválido" }] } } }), "Asaas: CPF inválido");
   assert.match(asaasError({ response: { status: 503 } }), /não respondeu/);
 });
+
+test("Cobrança: com o Asaas, a mensagem leva à tela de assinatura e cita Pix, cartão ou boleto", async () => {
+  const { billingMessage } = await import("../src/reminders");
+  const text = billingMessage({ owner: "Robson", days: 0, ends: new Date("2026-12-18T09:36:33Z"), posts: 10, priceCents: 3990, link: "https://achadinhos.nexiabr.online/assinatura", methods: "(Pix, cartão ou boleto)" });
+  assert.match(text, /1 minutinho \(Pix, cartão ou boleto\)/);
+  assert.match(text, /👉 https:\/\/achadinhos\.nexiabr\.online\/assinatura/);
+  assert.doesNotMatch(text, /nubank/);
+});
